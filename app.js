@@ -311,13 +311,16 @@ function renderVentas() {
   const pend = activas.filter(v => !v.exportada);
   $('#resumenVentas').innerHTML = `
     <div class="kv"><span>Ventas guardadas en este dispositivo</span><b>${activas.length}</b></div>` + (esVendedor() ? '' : `
-    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length} · ${fm(pend.reduce((a, v) => a + v.total, 0))}</b></div>`);
+    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length} · ${fm(pend.reduce((a, v) => a + v.total, 0))}</b></div>`
+    + (S.ventas.some(v => v.anulada && v.anuladaPost) ? `
+    <div class="kv"><span>Anuladas que ya estaban en el Excel (anularlas allá)</span><b>${S.ventas.filter(v => v.anulada && v.anuladaPost).map(v => v.remito).join(', ')}</b></div>` : ''));
   const el = $('#listaVentas');
   if (!S.ventas.length) { el.innerHTML = '<p class="vacio">Todavía no hay ventas.</p>'; return; }
   el.innerHTML = [...S.ventas].reverse().map(v => `
     <details class="venta ${v.anulada ? 'anulada' : ''}">
       <summary><div><b>${esc(v.nro)}</b> · ${esc(v.cliente)}<br><small class="muted">${fechaHora(v.fecha)} · ${esc(v.vendedor)} · ${esc(v.medio)}
-        ${v.anulada ? ' · ANULADA' : (v.exportada ? ' · exportada' : '')}</small></div><b>${fm(v.total)}</b></summary>
+        ${v.anulada ? ' · ANULADA' + (v.anuladaPost ? ' (ya estaba exportada: anularla también en el Excel)' : '') : (v.exportada ? ' · exportada' : '')}</small></div>
+        <div class="s-der"><b>${fm(v.total)}</b>${v.anulada || esVendedor() ? '' : `<button type="button" class="btn-mini" data-act="anular" data-id="${esc(v.id)}">Anular</button>`}</div></summary>
       ${v.items.map(i => `<div class="lin"><span>${cantidad(i.q)} × ${esc(i.c)} <small class="muted">${esc(i.d)}</small></span><span>${fm(i.q * i.pu)}</span></div>`).join('')}
       ${v.anulada || esVendedor() ? '' : `<div class="acc"><button type="button" class="btn danger" data-act="anular" data-id="${esc(v.id)}">Anular venta</button></div>`}
     </details>`).join('');
@@ -327,9 +330,12 @@ function renderBadge() {
   const b = $('#badgeVentas'); b.hidden = !n; b.textContent = n;
 }
 async function anularVenta(id) {
-  const v = S.ventas.find(x => x.id === id); if (!v) return;
-  if (!await confirmar('Anular venta', `<p>Se anula <b>${esc(v.nro)}</b> (${fm(v.total)}) y se devuelve el stock.</p>`, 'Anular', 'danger')) return;
-  v.anulada = true; calcularVendidos(); await guardar('ventas');
+  const v = S.ventas.find(x => x.id === id); if (!v || v.anulada || esVendedor()) return;
+  const aviso = v.exportada
+    ? `<p><b>Esta venta ya se exportó al Excel.</b> Acá se corrige el stock, pero tenés que anularla también en el Excel (remito ${esc(String(v.remito))}).</p>` : '';
+  if (!await confirmar('Anular venta', `<p>Se anula <b>${esc(v.nro)}</b> (${fm(v.total)}) y se devuelve el stock.</p>${aviso}`, 'Anular', 'danger')) return;
+  v.anulada = true; v.anuladaFecha = new Date().toISOString(); v.anuladaPost = !!v.exportada;
+  calcularVendidos(); await guardar('ventas');
   renderVentas(); renderBadge(); toast('Venta anulada');
 }
 
