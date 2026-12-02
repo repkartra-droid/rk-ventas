@@ -94,7 +94,8 @@ function calcularVendidos() {
 const disponible = c => { const p = S.porCodigo.get(c); return p ? redondeo(p.s + (S.ingresados.get(c) || 0) - (S.vendidos.get(c) || 0)) : 0; };
 const precioDe = (p, l) => (typeof p[l] === 'number' && p[l] > 0 ? p[l] : 0);
 const estadoStock = p => { const d = disponible(p.c); return d <= 0 ? 'bad' : (p.m > 0 && d <= p.m ? 'warn' : 'ok'); };
-const chipStock = p => `<span class="chip ${estadoStock(p)}">Stock ${cantidad(disponible(p.c))}</span>`;
+const ubicacion = p => (p && p.u ? `<div class="ubic">Ubicación: <b>${esc(p.u)}</b></div>` : '');
+const chipStock = p =>`<span class="chip ${estadoStock(p)}">Stock ${cantidad(disponible(p.c))}</span>`;
 const totalCarrito = () => redondeo(S.cart.reduce((a, x) => a + x.q * x.pu, 0));
 
 /* ================= avisos, sonido, dialogos ================= */
@@ -183,7 +184,7 @@ function renderCard() {
     }).join('');
   }
   el.innerHTML = `<div class="card">
-    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div></div>${chipStock(p)}</div>
+    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div>${ubicacion(p)}</div>${chipStock(p)}</div>
     <div class="precios ${vend ? 'uno' : ''}">${precios}</div>
     <div class="row">
       <div class="stepper"><button type="button" data-act="card-q" data-d="-1" aria-label="Menos">&minus;</button>
@@ -295,7 +296,7 @@ function renderProductos() {
   const MAX = 80;
   el.innerHTML = res.slice(0, MAX).map(p => {
     const v = precioDe(p, esVendedor() ? S.cfg.lista : 'p');
-    return `<div class="item" data-act="prod" data-c="${esc(p.c)}"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}</small></div>
+    return `<div class="item" data-act="prod" data-c="${esc(p.c)}"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div>
       <div class="r">${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small></div></div>`;
   }).join('') + (res.length > MAX ? `<p class="vacio">Mostrando ${MAX} de ${res.length}. Afiná la búsqueda.</p>` : '')
     + (!res.length ? '<p class="vacio">Sin resultados.</p>' : '');
@@ -308,6 +309,7 @@ async function detalleProducto(c) {
   const html = `<p class="muted">${esc(p.d)}</p>
     <div class="kv"><span>Código</span><b>${esc(p.c)}</b></div>
     <div class="kv"><span>Código de barras</span><b>${esc(p.b || '-')}</b></div>
+    <div class="kv"><span>Ubicación</span><b>${esc(p.u || '-')}</b></div>
     <div class="kv"><span>Stock actual</span><b>${cantidad(disponible(p.c))}</b></div>
     <div class="kv"><span>Stock mínimo</span><b>${cantidad(p.m || 0)}</b></div>${filas}`;
   const r = await modal({ titulo: p.c, html, botones: [{ t: 'Cerrar', v: false }, { t: 'Agregar a la venta', v: true, cls: 'primary' }] });
@@ -368,7 +370,7 @@ function renderCardIng() {
   const el = $('#cardIng'), p = S.ingCurrent;
   if (!p) { el.innerHTML = '<div class="card nada">Escaneá el producto que llegó</div>'; return; }
   el.innerHTML = `<div class="card">
-    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div></div>${chipStock(p)}</div>
+    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div>${ubicacion(p)}</div>${chipStock(p)}</div>
     <div class="row" style="margin-top:12px">
       <div class="stepper"><button type="button" data-act="ing-card-q" data-d="-1" aria-label="Menos">&minus;</button>
         <input type="number" id="ingCardQty" min="1" step="any" value="${S.ingQty}" aria-label="Cantidad recibida">
@@ -396,7 +398,7 @@ function renderLineasIng() {
   if (!S.ingCart.length) { el.innerHTML = '<p class="vacio">Todavía no agregaste productos.</p>'; return; }
   el.innerHTML = S.ingCart.map((x, i) => `
     <div class="line">
-      <div class="l-info"><b>${esc(x.d)}</b><small>${esc(x.c)} · stock ahora ${cantidad(disponible(x.c))}</small></div>
+      <div class="l-info"><b>${esc(x.d)}</b><small>${esc(x.c)} · stock ahora ${cantidad(disponible(x.c))}${(S.porCodigo.get(x.c) || {}).u ? ' · Ubic. ' + esc(S.porCodigo.get(x.c).u) : ''}</small></div>
       <div class="l-ctl">
         <div class="stepper sm"><button type="button" data-act="ing-q" data-i="${i}" data-d="-1" aria-label="Menos">&minus;</button>
           <input type="number" inputmode="decimal" min="0" step="any" value="${x.q}" data-f="iq" data-i="${i}" aria-label="Cantidad">

@@ -76,6 +76,8 @@ label.chk input { width: 22px; height: 22px; accent-color: var(--acc); }
 .card.nada { border: 1px dashed var(--line); color: var(--muted); text-align: center; }
 .card-h { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
 .code { font-size: .8rem; color: var(--muted); font-weight: 600; }
+.ubic { margin-top: 4px; font-size: .95rem; color: var(--muted); }
+.ubic b { color: var(--txt); }
 .desc { font-size: 1.1rem; font-weight: 700; }
 .chip { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: .8rem; font-weight: 700; white-space: nowrap; }
 .chip.ok { background: var(--ok-bg); color: var(--ok); }
