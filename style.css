@@ -170,6 +170,8 @@ body.bloqueado { padding-bottom: 0; }
   user-select: none; -webkit-user-select: none; touch-action: manipulation;
 }
 .bq-box { width: 100%; max-width: 320px; text-align: center; }
+.bq-logo-img { display: block; width: 190px; max-width: 62%; height: auto; margin: 0 auto 16px; background: #fff; border-radius: 22px; padding: 10px; box-shadow: 0 4px 22px rgba(0,0,0,.45); }
+@media (max-height: 700px) { .bq-logo-img { width: 120px; margin-bottom: 8px; } }
 .bq-logo { font-weight: 700; font-size: 1.1rem; margin-bottom: 18px; color: #fff; }
 .bq-logo span { color: var(--acc); }
 .bq-box h2 { margin: 0 0 6px; font-size: 1.25rem; }
