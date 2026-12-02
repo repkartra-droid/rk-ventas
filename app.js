@@ -14,6 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
+const VERSION_APP = '11';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -601,7 +602,9 @@ async function importar(obj) {
 function renderDatos() {
   const m = S.meta;
   $('#infoDatos').innerHTML = `
+    <div class="kv"><span>Versión de la app</span><b>${VERSION_APP}</b></div>
     <div class="kv"><span>Productos</span><b>${S.productos.length}</b></div>
+    <div class="kv"><span>Productos con ubicación</span><b>${S.productos.filter(p => p.u).length}</b></div>
     <div class="kv"><span>Clientes</span><b>${S.clientes.length}</b></div>
     <div class="kv"><span>Datos generados</span><b>${m && m.generado ? esc(m.generado) : '-'}</b></div>
     <div class="kv"><span>Importados</span><b>${m && m.importado ? fechaHora(m.importado) : '-'}</b></div>
