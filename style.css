@@ -137,6 +137,20 @@ details.venta .acc { padding: 8px 0 6px; }
 .tabs button[aria-current=page] { color: var(--acc); box-shadow: inset 0 3px 0 var(--acc); }
 .tabs i { font-style: normal; background: var(--acc); color: #fff; border-radius: 999px; font-size: .7rem; padding: 1px 7px; margin-left: 4px; }
 
+/* modo vendedor */
+body.modo-vendedor .solo-admin { display: none !important; }
+body.modo-vendedor .tabs { grid-template-columns: repeat(3, 1fr); }
+body.modo-vendedor .tabs [data-v=datos] { display: none; }
+.precios.uno { grid-template-columns: 1fr; }
+.precio-unico { border: 2px solid var(--acc); background: rgba(234,88,12,.12); border-radius: 10px; padding: 10px; text-align: center; }
+.precio-unico small { display: block; color: var(--muted); font-size: .8rem; }
+.precio-unico b { font-size: 1.6rem; }
+.precio-unico.sin b { color: var(--muted); font-size: 1rem; font-weight: 500; }
+.lista-fija { padding: 10px 12px; background: var(--bg); border-radius: 10px; }
+.pill.vend { background: var(--acc); color: #fff; }
+#segVendedor { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
+#segVendedor h3 { margin: 0 0 4px; font-size: .95rem; }
+
 /* cabecera: boton de bloqueo */
 .top-der { display: flex; align-items: center; gap: 8px; }
 .icon-btn.oscuro { min-width: 40px; min-height: 36px; background: #1f2937; border-color: #374151; color: #e5e7eb; }

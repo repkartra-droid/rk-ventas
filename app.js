@@ -60,11 +60,13 @@ const S = {
   cfg: {
     vendedores: ['EDUARDO', 'COLO', 'PABLO'], condiciones: ['Contado', '15 Dias F.F.', '30 Dias F.F.', 'Cta Cte'],
     mediosPago: ['EFECTIVO', 'TRANSFERENCIA'], vendedor: 'PABLO', condicion: 'Contado', medio: 'EFECTIVO',
-    lista: 'p', autoAgregar: false, siguienteRemito: 1, prefijoRemito: 'FV000-', bloqueoMin: 5
+    lista: 'p', autoAgregar: false, siguienteRemito: 1, prefijoRemito: 'FV000-', bloqueoMin: 5, vendedorCambiaLista: true
   },
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
-  pin: null, intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
+  pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
+  intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
+const esVendedor = () => S.modo === 'vendedor';
 
 const guardar = (...claves) => Promise.all(claves.map(k => DB.set(k, k === 'cfg' ? S.cfg : S[k])));
 
@@ -126,6 +128,7 @@ const confirmar = (titulo, html, ok = 'Aceptar', cls = 'primary') =>
 
 /* ================= navegacion ================= */
 function mostrar(v) {
+  if (esVendedor() && v === 'datos') v = 'venta';
   S.vista = v;
   $$('.vista').forEach(s => { s.hidden = s.id !== 'v-' + v; });
   $$('.tabs button').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
@@ -158,14 +161,21 @@ function procesarEscaneo(valor) {
 function renderCard() {
   const el = $('#card'), p = S.current;
   if (!p) { el.innerHTML = '<div class="card nada">Escaneá un código para ver precios y stock</div>'; return; }
-  const precios = LISTAS.map(l => {
-    const v = precioDe(p, l.k);
-    return `<button type="button" class="precio ${l.k === S.cfg.lista ? 'sel' : ''} ${v ? '' : 'sin'}" data-act="lista" data-l="${l.k}">
-      <small>${l.n}</small><b>${v ? fm(v) : 'Sin precio'}</b></button>`;
-  }).join('');
+  const vend = esVendedor();
+  let precios;
+  if (vend) {
+    const v = precioDe(p, S.cfg.lista);
+    precios = `<div class="precio-unico ${v ? '' : 'sin'}"><small>${nombreLista(S.cfg.lista)}</small><b>${v ? fm(v) : 'Sin precio'}</b></div>`;
+  } else {
+    precios = LISTAS.map(l => {
+      const v = precioDe(p, l.k);
+      return `<button type="button" class="precio ${l.k === S.cfg.lista ? 'sel' : ''} ${v ? '' : 'sin'}" data-act="lista" data-l="${l.k}">
+        <small>${l.n}</small><b>${v ? fm(v) : 'Sin precio'}</b></button>`;
+    }).join('');
+  }
   el.innerHTML = `<div class="card">
     <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div></div>${chipStock(p)}</div>
-    <div class="precios">${precios}</div>
+    <div class="precios ${vend ? 'uno' : ''}">${precios}</div>
     <div class="row">
       <div class="stepper"><button type="button" data-act="card-q" data-d="-1" aria-label="Menos">&minus;</button>
         <input type="number" id="cardQty" min="1" step="any" value="${S.qty}" aria-label="Cantidad">
@@ -174,11 +184,15 @@ function renderCard() {
     </div></div>`;
 }
 
+const listaFija = () => esVendedor() && !S.cfg.vendedorCambiaLista;
 function renderListaSel() {
-  $('#listaSel').innerHTML = LISTAS.map(l =>
-    `<button type="button" class="${l.k === S.cfg.lista ? 'sel' : ''}" data-act="lista" data-l="${l.k}">${l.n}</button>`).join('');
+  $('#listaSel').innerHTML = listaFija()
+    ? `<div class="lista-fija">Lista de precios: <b>${nombreLista(S.cfg.lista)}</b></div>`
+    : LISTAS.map(l =>
+      `<button type="button" class="${l.k === S.cfg.lista ? 'sel' : ''}" data-act="lista" data-l="${l.k}">${l.n}</button>`).join('');
 }
 function setLista(l) {
+  if (listaFija()) return;
   S.cfg.lista = l;
   for (const x of S.cart) {
     if (x.manual) continue;
@@ -271,7 +285,7 @@ function renderProductos() {
   if (!S.productos.length) { el.innerHTML = '<p class="vacio">Sin datos. Importá datos.json en la pestaña Datos.</p>'; return; }
   const MAX = 80;
   el.innerHTML = res.slice(0, MAX).map(p => {
-    const v = precioDe(p, 'p');
+    const v = precioDe(p, esVendedor() ? S.cfg.lista : 'p');
     return `<div class="item" data-act="prod" data-c="${esc(p.c)}"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}</small></div>
       <div class="r">${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small></div></div>`;
   }).join('') + (res.length > MAX ? `<p class="vacio">Mostrando ${MAX} de ${res.length}. Afiná la búsqueda.</p>` : '')
@@ -280,7 +294,8 @@ function renderProductos() {
 
 async function detalleProducto(c) {
   const p = S.porCodigo.get(c); if (!p) return;
-  const filas = LISTAS.map(l => `<div class="kv"><span>${l.n}</span><b>${precioDe(p, l.k) ? fm(precioDe(p, l.k)) : 'Sin precio'}</b></div>`).join('');
+  const listas = esVendedor() ? LISTAS.filter(l => l.k === S.cfg.lista) : LISTAS;
+  const filas = listas.map(l => `<div class="kv"><span>${l.n}</span><b>${precioDe(p, l.k) ? fm(precioDe(p, l.k)) : 'Sin precio'}</b></div>`).join('');
   const html = `<p class="muted">${esc(p.d)}</p>
     <div class="kv"><span>Código</span><b>${esc(p.c)}</b></div>
     <div class="kv"><span>Código de barras</span><b>${esc(p.b || '-')}</b></div>
@@ -295,8 +310,8 @@ function renderVentas() {
   const activas = S.ventas.filter(v => !v.anulada);
   const pend = activas.filter(v => !v.exportada);
   $('#resumenVentas').innerHTML = `
-    <div class="kv"><span>Ventas guardadas en este dispositivo</span><b>${activas.length}</b></div>
-    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length} · ${fm(pend.reduce((a, v) => a + v.total, 0))}</b></div>`;
+    <div class="kv"><span>Ventas guardadas en este dispositivo</span><b>${activas.length}</b></div>` + (esVendedor() ? '' : `
+    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length} · ${fm(pend.reduce((a, v) => a + v.total, 0))}</b></div>`);
   const el = $('#listaVentas');
   if (!S.ventas.length) { el.innerHTML = '<p class="vacio">Todavía no hay ventas.</p>'; return; }
   el.innerHTML = [...S.ventas].reverse().map(v => `
@@ -304,7 +319,7 @@ function renderVentas() {
       <summary><div><b>${esc(v.nro)}</b> · ${esc(v.cliente)}<br><small class="muted">${fechaHora(v.fecha)} · ${esc(v.vendedor)} · ${esc(v.medio)}
         ${v.anulada ? ' · ANULADA' : (v.exportada ? ' · exportada' : '')}</small></div><b>${fm(v.total)}</b></summary>
       ${v.items.map(i => `<div class="lin"><span>${cantidad(i.q)} × ${esc(i.c)} <small class="muted">${esc(i.d)}</small></span><span>${fm(i.q * i.pu)}</span></div>`).join('')}
-      ${v.anulada ? '' : `<div class="acc"><button type="button" class="btn danger" data-act="anular" data-id="${esc(v.id)}">Anular venta</button></div>`}
+      ${v.anulada || esVendedor() ? '' : `<div class="acc"><button type="button" class="btn danger" data-act="anular" data-id="${esc(v.id)}">Anular venta</button></div>`}
     </details>`).join('');
 }
 function renderBadge() {
@@ -428,8 +443,8 @@ function poblarFormulario() {
 function renderEstado() {
   const e = $('#estado');
   if (!S.productos.length) { e.textContent = 'Sin datos'; e.className = 'pill sin'; return; }
-  e.textContent = (navigator.onLine ? '' : 'Sin conexión · ') + `${S.productos.length} productos`;
-  e.className = 'pill' + (navigator.onLine ? '' : ' off');
+  e.textContent = (esVendedor() ? 'Vendedor · ' : '') + (navigator.onLine ? '' : 'Sin conexión · ') + `${S.productos.length} productos`;
+  e.className = 'pill' + (navigator.onLine ? '' : ' off') + (esVendedor() ? ' vend' : '');
 }
 function renderTodo() {
   $('#sinDatos').hidden = S.productos.length > 0;
@@ -480,15 +495,20 @@ async function crearRegistroPin(pin) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   return { salt: b64(salt), iter: PIN_ITER, largo: pin.length, hash: b64(await derivarPin(pin, salt, PIN_ITER)) };
 }
-async function verificarPin(pin) {
-  return b64(await derivarPin(pin, unb64(S.pin.salt), S.pin.iter)) === S.pin.hash;
+async function verificarRegistro(reg, pin) {
+  return b64(await derivarPin(pin, unb64(reg.salt), reg.iter)) === reg.hash;
 }
+const verificarPin = pin => verificarRegistro(S.pin, pin);
 const esperaRestante = () => Math.max(0, S.intentos.hasta - Date.now());
 
-// valida contra el PIN guardado y aplica la espera creciente tras 5 errores seguidos
-async function validarPinGuardado(pin) {
+// valida contra el PIN de administrador (o el de vendedor, salvo soloAdmin) y aplica la espera creciente tras 5 errores seguidos
+async function validarPinGuardado(pin, soloAdmin = false) {
   if (esperaRestante() > 0) return { ok: false, msg: '', espera: esperaRestante() };
-  if (await verificarPin(pin)) {
+  let modo = null;
+  if (await verificarPin(pin)) modo = 'admin';
+  else if (!soloAdmin && S.pinV && await verificarRegistro(S.pinV, pin)) modo = 'vendedor';
+  if (modo) {
+    S.modoPendiente = modo;
     S.intentos = { fallos: 0, hasta: 0 }; await DB.set('pinIntentos', S.intentos);
     return { ok: true };
   }
@@ -580,28 +600,40 @@ async function bloquear() {
   S.bloqueado = true;
   cerrarCamara();
   document.body.classList.add('bloqueado');
-  await padAbrir({ titulo: 'App bloqueada', msg: 'Ingresá tu PIN', largo: S.pin.largo, olvide: true, espera: esperaRestante(), validar: validarPinGuardado });
+  await padAbrir({ titulo: 'App bloqueada', msg: 'Ingresá tu PIN', largo: S.pin.largo, olvide: true, espera: esperaRestante(), validar: pin => validarPinGuardado(pin) });
   S.bloqueado = false;
   S.ultimaActividad = Date.now();
+  S.modo = S.modoPendiente === 'vendedor' ? 'vendedor' : 'admin';
+  S.modoPendiente = 'admin';
   document.body.classList.remove('bloqueado');
+  aplicarModo();
   if (S.vista === 'venta' && matchMedia('(pointer:fine)').matches) $('#scan').focus();
+}
+function aplicarModo() {
+  document.body.classList.toggle('modo-vendedor', esVendedor());
+  if (esVendedor() && S.vista === 'datos') mostrar('venta');
+  renderTodo();
 }
 function revisarInactividad() {
   if (!S.pin || S.bloqueado || !S.cfg.bloqueoMin) return;
   if (Date.now() - S.ultimaActividad > S.cfg.bloqueoMin * 60000) bloquear();
 }
 
-async function elegirPinNuevo(titulo) {
-  const uno = await padAbrir({ titulo, msg: `Elegí un PIN de ${PIN_MIN} a ${PIN_MAX} números`, cancelable: true });
+async function elegirPinNuevo(titulo, { largo = 0, validarPrimero = null } = {}) {
+  const uno = await padAbrir({
+    titulo, largo, cancelable: true, validar: validarPrimero,
+    msg: largo ? `Elegí un PIN de ${largo} números` : `Elegí un PIN de ${PIN_MIN} a ${PIN_MAX} números`
+  });
   if (!uno) return null;
   const dos = await padAbrir({
-    titulo: 'Repetí el PIN', msg: 'Ingresalo otra vez para confirmar', cancelable: true,
+    titulo: 'Repetí el PIN', msg: 'Ingresalo otra vez para confirmar', largo, cancelable: true,
     validar: async p => (p === uno ? { ok: true } : { ok: false, msg: 'No coincide. Probá de nuevo.' })
   });
   return dos ? uno : null;
 }
 const pedirPinActual = titulo => padAbrir({
-  titulo, msg: 'Ingresá tu PIN actual', largo: S.pin.largo, cancelable: true, espera: esperaRestante(), validar: validarPinGuardado
+  titulo, msg: 'Ingresá tu PIN de administrador', largo: S.pin.largo, cancelable: true, espera: esperaRestante(),
+  validar: pin => validarPinGuardado(pin, true)
 });
 async function guardarPinNuevo(pin) {
   S.pin = await crearRegistroPin(pin);
@@ -619,18 +651,47 @@ async function activarPin() {
 }
 async function cambiarPin() {
   if (!await pedirPinActual('Cambiar PIN')) return;
-  const pin = await elegirPinNuevo('PIN nuevo');
+  const pin = await elegirPinNuevo('PIN nuevo', {
+    validarPrimero: S.pinV ? async p => (await verificarRegistro(S.pinV, p) ? { ok: false, msg: 'Tiene que ser distinto al PIN de vendedor.' } : { ok: true }) : null
+  });
   if (!pin) return;
   await guardarPinNuevo(pin);
-  toast('PIN cambiado', 'ok');
+  if (S.pinV && S.pinV.largo !== pin.length) {
+    S.pinV = null; await DB.set('pinV', null); renderSeguridad();
+    toast('PIN cambiado. Se quitó el PIN de vendedor porque cambió el largo: volvé a crearlo.', 'ok');
+  } else toast('PIN cambiado', 'ok');
 }
 async function quitarPin() {
   if (!await pedirPinActual('Quitar PIN')) return;
-  if (!await confirmar('Quitar PIN', '<p>La app dejará de pedir PIN en este dispositivo.</p>', 'Quitar', 'danger')) return;
-  S.pin = null; S.intentos = { fallos: 0, hasta: 0 };
-  await DB.set('pin', null); await DB.set('pinIntentos', S.intentos);
+  if (!await confirmar('Quitar PIN', '<p>La app dejará de pedir PIN en este dispositivo' + (S.pinV ? ' y también se quita el PIN de vendedor' : '') + '.</p>', 'Quitar', 'danger')) return;
+  S.pin = null; S.pinV = null; S.intentos = { fallos: 0, hasta: 0 };
+  await DB.set('pin', null); await DB.set('pinV', null); await DB.set('pinIntentos', S.intentos);
   renderSeguridad();
   toast('PIN quitado');
+}
+
+async function guardarPinVendedor(pin) {
+  S.pinV = await crearRegistroPin(pin);
+  await DB.set('pinV', S.pinV);
+  renderSeguridad();
+}
+// crear o cambiar el PIN de vendedor (siempre con el PIN de administrador)
+async function activarPinVendedor() {
+  if (!S.pin) return;
+  if (!await pedirPinActual('PIN de vendedor')) return;
+  const pin = await elegirPinNuevo('PIN de vendedor', {
+    largo: S.pin.largo,
+    validarPrimero: async p => (await verificarPin(p) ? { ok: false, msg: 'Tiene que ser distinto al PIN de administrador.' } : { ok: true })
+  });
+  if (!pin) return;
+  await guardarPinVendedor(pin);
+  toast('PIN de vendedor guardado', 'ok');
+}
+async function quitarPinVendedor() {
+  if (!await pedirPinActual('Quitar PIN de vendedor')) return;
+  S.pinV = null; await DB.set('pinV', null);
+  renderSeguridad();
+  toast('PIN de vendedor quitado');
 }
 async function olvidePin() {
   if (!confirm('Se borrarán TODOS los datos y ventas de este dispositivo y se quitará el PIN.\nLas ventas que no exportaste se pierden.\n\n¿Continuar?')) return;
@@ -644,6 +705,11 @@ function renderSeguridad() {
   $('#btnPinActivar').hidden = on; $('#btnPinCambiar').hidden = !on; $('#btnPinQuitar').hidden = !on;
   $('#lblBloqueo').hidden = !on; $('#bloqueoMin').value = String(S.cfg.bloqueoMin);
   $('#btnBloquear').hidden = !on;
+  const von = !!S.pinV;
+  $('#segVendedor').hidden = !on;
+  $('#segVendEstado').textContent = von ? `PIN de vendedor activado (${S.pinV.largo} números).` : 'Sin PIN de vendedor: todos entran como administrador.';
+  $('#btnPinVActivar').hidden = von; $('#btnPinVCambiar').hidden = !von; $('#btnPinVQuitar').hidden = !von;
+  $('#vendCambiaLista').checked = !!S.cfg.vendedorCambiaLista;
 }
 
 /* ================= eventos ================= */
@@ -652,6 +718,10 @@ function bind() {
   $('#btnPinCambiar').addEventListener('click', cambiarPin);
   $('#btnPinQuitar').addEventListener('click', quitarPin);
   $('#btnBloquear').addEventListener('click', bloquear);
+  $('#btnPinVActivar').addEventListener('click', activarPinVendedor);
+  $('#btnPinVCambiar').addEventListener('click', activarPinVendedor);
+  $('#btnPinVQuitar').addEventListener('click', quitarPinVendedor);
+  $('#vendCambiaLista').addEventListener('change', e => { S.cfg.vendedorCambiaLista = e.target.checked; guardar('cfg'); });
   $('#bloqueoMin').addEventListener('change', e => { S.cfg.bloqueoMin = Number(e.target.value); guardar('cfg'); });
   $('#bqTeclas').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (b) padTecla(b.dataset.t); });
   $('#bqCancelar').addEventListener('click', () => padCerrar(null));
@@ -735,14 +805,15 @@ function bind() {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV'].map(k => DB.get(k)));
   if (productos) S.productos = productos;
   if (clientes) S.clientes = clientes;
   if (ventas) S.ventas = ventas;
   if (meta) S.meta = meta;
   if (cfg) Object.assign(S.cfg, cfg);
   if (pin) S.pin = pin;
+  if (pin && pinV) S.pinV = pinV;
   if (intentos) S.intentos = intentos;
   if (S.pin) document.body.classList.add('bloqueado');
   indexar(); calcularVendidos();

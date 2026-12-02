@@ -83,11 +83,13 @@
   <section id="v-ventas" class="vista" hidden>
     <div class="panel">
       <div id="resumenVentas"></div>
-      <div class="row">
-        <button type="button" class="btn primary" data-act="exportar" data-p="1">Exportar pendientes</button>
-        <button type="button" class="btn" data-act="exportar" data-p="0">Exportar todas</button>
+      <div class="solo-admin">
+        <div class="row">
+          <button type="button" class="btn primary" data-act="exportar" data-p="1">Exportar pendientes</button>
+          <button type="button" class="btn" data-act="exportar" data-p="0">Exportar todas</button>
+        </div>
+        <p class="nota">Genera dos archivos CSV (Salidas y LibroVentas) para pasar al Excel.</p>
       </div>
-      <p class="nota">Genera dos archivos CSV (Salidas y LibroVentas) para pasar al Excel.</p>
     </div>
     <div id="listaVentas"></div>
   </section>
@@ -131,6 +133,17 @@
           <option value="0">Solo al abrir la app</option>
         </select>
       </label>
+      <div id="segVendedor" hidden>
+        <h3>Modo vendedor</h3>
+        <p id="segVendEstado" class="nota"></p>
+        <div class="row wrap">
+          <button type="button" id="btnPinVActivar" class="btn primary">Crear PIN de vendedor</button>
+          <button type="button" id="btnPinVCambiar" class="btn" hidden>Cambiar PIN de vendedor</button>
+          <button type="button" id="btnPinVQuitar" class="btn danger" hidden>Quitar PIN de vendedor</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="vendCambiaLista"> El vendedor puede cambiar la lista de precios</label>
+        <p class="nota">Quien entra con el PIN de vendedor ve solo el precio de la lista elegida, y no puede abrir Datos ni exportar o anular ventas. Entrando con el PIN de administrador se ve todo.</p>
+      </div>
       <p class="nota">El PIN evita que otras personas usen la app en este dispositivo. No cifra los datos: mantené también el bloqueo de pantalla del teléfono o la tablet.</p>
     </div>
 
