@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '11';
+const VERSION_APP = '12';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -64,7 +64,7 @@ const S = {
     lista: 'p', autoAgregar: false, siguienteRemito: 1, prefijoRemito: 'FV000-', bloqueoMin: 5, vendedorCambiaLista: true
   },
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
-  ingresos: [], proveedores: [], ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
+  ingresos: [], bajas: [], proveedores: [], ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
   pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
@@ -324,8 +324,9 @@ function renderVentas() {
   $('#resumenVentas').innerHTML = `
     <div class="kv"><span>Ventas guardadas en este dispositivo</span><b>${activas.length}</b></div>` + (esVendedor() ? '' : `
     <div class="kv"><span>Pendientes de exportar</span><b>${pend.length} · ${fm(pend.reduce((a, v) => a + v.total, 0))}</b></div>`
-    + (S.ventas.some(v => v.anulada && v.anuladaPost) ? `
-    <div class="kv"><span>Anuladas que ya estaban en el Excel (anularlas allá)</span><b>${S.ventas.filter(v => v.anulada && v.anuladaPost).map(v => v.remito).join(', ')}</b></div>` : ''));
+    + (S.bajas.length ? `
+    <div class="kv"><span>Anulaciones para borrar del Excel</span><b>${S.bajas.filter(b => !b.exportada).length} pendientes</b></div>
+    <div class="row" style="margin-top:8px"><button type="button" class="btn" data-act="exportar-bajas">Exportar anulaciones</button></div>` : ''));
   const el = $('#listaVentas');
   if (!S.ventas.length) { el.innerHTML = '<p class="vacio">Todavía no hay ventas.</p>'; return; }
   el.innerHTML = [...S.ventas].reverse().map(v => `
@@ -344,11 +345,19 @@ function renderBadge() {
 async function anularVenta(id) {
   const v = S.ventas.find(x => x.id === id); if (!v || v.anulada || esVendedor()) return;
   const aviso = v.exportada
-    ? `<p><b>Esta venta ya se exportó al Excel.</b> Acá se corrige el stock, pero tenés que anularla también en el Excel (remito ${esc(String(v.remito))}).</p>` : '';
-  if (!await confirmar('Anular venta', `<p>Se anula <b>${esc(v.nro)}</b> (${fm(v.total)}) y se devuelve el stock.</p>${aviso}`, 'Anular', 'danger')) return;
-  v.anulada = true; v.anuladaFecha = new Date().toISOString(); v.anuladaPost = !!v.exportada;
-  calcularVendidos(); await guardar('ventas');
+    ? `<p>Esta venta ya se había exportado: después podés exportar las anulaciones y la macro la borra también del Excel.</p>` : '';
+  if (!await confirmar('Anular venta', `<p>Se anula <b>${esc(v.nro)}</b> (${fm(v.total)}): la mercadería vuelve al stock y no queda ningún registro de la venta.</p>${aviso}`, 'Anular', 'danger')) return;
+  quitarVenta(v);
+  calcularVendidos(); await guardar('ventas', 'bajas');
   renderVentas(); renderBadge(); toast('Venta anulada');
+}
+// Saca la venta de la lista. Si ya se habia exportado, deja un aviso minimo para que la macro la borre del Excel.
+function quitarVenta(v) {
+  if (v.exportada) {
+    S.bajas.push({ id: uid(), tipo: 'venta', remito: v.remito, nro: v.nro, fecha: v.fecha, total: v.total, exportada: false,
+      items: v.items.map(i => ({ c: i.c, q: i.q })) });
+  }
+  S.ventas = S.ventas.filter(x => x !== v);
 }
 
 /* ================= ingreso de mercaderia ================= */
@@ -446,11 +455,11 @@ function renderIngreso() {
 
 function renderHistorialIng() {
   const act = S.ingresos.filter(g => !g.anulado), pend = act.filter(g => !g.exportado);
-  const post = S.ingresos.filter(g => g.anulado && g.anuladoPost);
+  const bj = S.bajas.filter(b => b.tipo === 'ingreso' && !b.exportada);
   $('#resumenIng').innerHTML = `
     <div class="kv"><span>Ingresos guardados en este dispositivo</span><b>${act.length}</b></div>
-    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length}</b></div>` + (post.length
-    ? `<div class="kv"><span>Anulados que ya estaban en el Excel (anularlos allá)</span><b>${post.map(g => fechaDeISO(g.fecha) + (g.nro ? ' ' + esc(g.nro) : '')).join(', ')}</b></div>` : '');
+    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length}</b></div>` + (bj.length
+    ? `<div class="kv"><span>Anulaciones para borrar del Excel (se exportan desde Ventas)</span><b>${bj.length}</b></div>` : '');
   const el = $('#listaIng');
   if (!S.ingresos.length) { el.innerHTML = '<p class="vacio">Todavía no hay ingresos.</p>'; return; }
   el.innerHTML = [...S.ingresos].reverse().map(g => `
@@ -465,11 +474,41 @@ function renderHistorialIng() {
 async function anularIngreso(id) {
   const g = S.ingresos.find(x => x.id === id); if (!g || g.anulado || esVendedor()) return;
   const aviso = g.exportado
-    ? '<p><b>Este ingreso ya se exportó al Excel.</b> Acá se corrige el stock, pero tenés que anularlo también en el Excel.</p>' : '';
-  if (!await confirmar('Anular ingreso', `<p>Se anula el ingreso del ${fechaDeISO(g.fecha)} y se descuenta del stock lo que había sumado.</p>${aviso}`, 'Anular', 'danger')) return;
-  g.anulado = true; g.anuladoFecha = new Date().toISOString(); g.anuladoPost = !!g.exportado;
-  calcularVendidos(); await guardar('ingresos');
+    ? '<p>Este ingreso ya se había exportado: después podés exportar las anulaciones (en la pestaña Ventas) y la macro lo borra también del Excel.</p>' : '';
+  if (!await confirmar('Anular ingreso', `<p>Se anula el ingreso del ${fechaDeISO(g.fecha)}: se descuenta del stock lo que había sumado y no queda ningún registro.</p>${aviso}`, 'Anular', 'danger')) return;
+  quitarIngreso(g);
+  calcularVendidos(); await guardar('ingresos', 'bajas');
   renderHistorialIng(); renderEstado(); toast('Ingreso anulado');
+}
+function quitarIngreso(g) {
+  if (g.exportado) {
+    S.bajas.push({ id: uid(), tipo: 'ingreso', nro: g.nro || '', proveedor: g.proveedor || null, fecha: g.fecha, exportada: false,
+      items: g.items.map(i => ({ c: i.c, q: i.q })) });
+  }
+  S.ingresos = S.ingresos.filter(x => x !== g);
+}
+
+// CSV de anulaciones: la macro borra del Excel las filas de estas ventas e ingresos
+async function exportarBajas() {
+  if (esVendedor()) return;
+  const pend = S.bajas.filter(b => !b.exportada);
+  if (!pend.length) return toast('No hay anulaciones pendientes', 'bad');
+  const filas = [];
+  for (const b of pend) {
+    if (b.tipo === 'venta') b.items.forEach((it, i) => filas.push(['VENTA', b.remito, '', fechaCorta(b.fecha), it.c, dec(it.q), i === 0 ? dec(b.total) : '']));
+    else b.items.forEach(it => filas.push(['INGRESO', b.nro || '', b.proveedor || '', fechaDeISO(b.fecha), it.c, dec(it.q), '']));
+  }
+  const ok = await entregar([{ nombre: `anulaciones_${sello()}.csv`, tipo: 'text/csv',
+    texto: csv(['Tipo', 'Nro. Documento', 'Proveedor', 'Fecha', 'Codigo Producto', 'Cantidad', 'Importe'], filas) }]);
+  if (ok) { pend.forEach(b => { b.exportada = true; }); await guardar('bajas'); renderVentas(); toast(`${pend.length} anulaciones exportadas`, 'ok'); }
+}
+
+// Ventas e ingresos que quedaron marcados como anulados en versiones anteriores: se sacan de la lista.
+function migrarAnuladas() {
+  const v0 = S.ventas.length, g0 = S.ingresos.length;
+  S.ventas.filter(v => v.anulada).forEach(quitarVenta);
+  S.ingresos.filter(g => g.anulado).forEach(quitarIngreso);
+  if (S.ventas.length !== v0 || S.ingresos.length !== g0) { calcularVendidos(); guardar('ventas', 'ingresos', 'bajas'); }
 }
 
 async function exportarIngresos(soloPend) {
@@ -553,7 +592,7 @@ async function exportar(soloPendientes) {
 }
 
 async function respaldo() {
-  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
+  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, bajas: S.bajas, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
   const lim = obj.productos.map(({ _q, ...p }) => p);
   obj.productos = lim;
   if (await entregar([{ nombre: `respaldo_rk_${sello()}.json`, tipo: 'application/json', texto: JSON.stringify(obj) }])) toast('Respaldo creado', 'ok');
@@ -564,16 +603,18 @@ async function importar(obj) {
   if (obj && obj.tipo === 'respaldo') {
     if (!await confirmar('Restaurar respaldo', '<p>Se reemplazan todos los datos y ventas de este dispositivo por los del respaldo.</p>', 'Restaurar', 'danger')) return;
     S.productos = obj.productos || []; S.clientes = obj.clientes || []; S.ventas = obj.ventas || []; S.meta = obj.meta || null;
-    S.ingresos = obj.ingresos || []; S.proveedores = obj.proveedores || [];
+    S.ingresos = obj.ingresos || []; S.bajas = obj.bajas || []; S.proveedores = obj.proveedores || [];
     Object.assign(S.cfg, obj.cfg || {});
   } else if (obj && Array.isArray(obj.productos) && obj.productos.length) {
     let mantener = false;
-    const locales = S.ventas.filter(v => !v.anulada).length + S.ingresos.filter(g => !g.anulado).length;
+    const bajasPend = S.bajas.filter(b => !b.exportada).length;
+    const locales = S.ventas.filter(v => !v.anulada).length + S.ingresos.filter(g => !g.anulado).length + bajasPend;
     if (locales) {
       const r = await modal({
         titulo: 'Ventas e ingresos locales', botones: [
           { t: 'Cancelar', v: 'x' }, { t: 'Mantenerlos', v: 'mantener' }, { t: 'Borrarlos', v: 'borrar', cls: 'primary' }],
-        html: `<p>Hay <b>${locales}</b> ventas o ingresos de mercadería guardados en este dispositivo.</p>
+        html: `<p>Hay <b>${locales}</b> ventas, ingresos o anulaciones guardados en este dispositivo.</p>
+          ${bajasPend ? `<p><b>Atención:</b> ${bajasPend} ${bajasPend === 1 ? 'anulación todavía no se pasó' : 'anulaciones todavía no se pasaron'} al Excel. Si elegís Borrarlos, esas ventas o ingresos seguirán en el Excel y habrá que borrarlos a mano. Conviene cancelar, exportar las anulaciones y correr la macro primero.</p>` : ''}
           <p><b>Borrarlos</b> si ya están cargados en el Excel (los datos nuevos ya los incluyen).<br>
           <b>Mantenerlos</b> si todavía no los pasaste: se seguirán sumando y descontando del stock.</p>`
       });
@@ -587,13 +628,13 @@ async function importar(obj) {
     const sig = Number(obj.siguienteRemito) || 1;
     S.cfg.siguienteRemito = mantener ? Math.max(sig, S.cfg.siguienteRemito) : sig;
     if (Array.isArray(obj.proveedores)) S.proveedores = obj.proveedores;
-    if (!mantener) { S.ventas = []; S.ingresos = []; }
+    if (!mantener) { S.ventas = []; S.ingresos = []; S.bajas = []; }
   } else {
     return toast('El archivo no tiene el formato esperado', 'bad');
   }
   indexar(); calcularVendidos();
   S.cart = []; S.current = null; S.ingCart = []; S.ingCurrent = null;
-  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'proveedores', 'meta', 'cfg');
+  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'bajas', 'proveedores', 'meta', 'cfg');
   poblarFormulario(); renderTodo();
   toast(`Datos cargados: ${S.productos.length} productos`, 'ok');
 }
@@ -954,7 +995,7 @@ function bind() {
   $('#btnBorrarVentas').addEventListener('click', async () => {
     if (!S.ventas.length && !S.ingresos.length) return toast('No hay ventas ni ingresos locales');
     if (!await confirmar('Borrar ventas e ingresos locales', `<p>Se borran <b>${S.ventas.length}</b> ventas y <b>${S.ingresos.length}</b> ingresos de mercadería de este dispositivo. El stock vuelve al de los datos importados. No se puede deshacer.</p>`, 'Borrar', 'danger')) return;
-    S.ventas = []; S.ingresos = []; calcularVendidos(); await guardar('ventas', 'ingresos'); renderTodo(); toast('Ventas e ingresos locales borrados');
+    S.ventas = []; S.ingresos = []; S.bajas = []; calcularVendidos(); await guardar('ventas', 'ingresos', 'bajas'); renderTodo(); toast('Ventas e ingresos locales borrados');
   });
   $('#btnInstalar').addEventListener('click', async () => {
     if (!S.instalar) return;
@@ -979,6 +1020,7 @@ function bind() {
     else if (a === 'prod') detalleProducto(b.dataset.c);
     else if (a === 'anular') anularVenta(b.dataset.id);
     else if (a === 'exportar') exportar(b.dataset.p === '1');
+    else if (a === 'exportar-bajas') exportarBajas();
     else if (a === 'ing-card-q') { S.ingQty = Math.max(1, redondeo((Number($('#ingCardQty').value) || 1) + Number(b.dataset.d))); $('#ingCardQty').value = S.ingQty; }
     else if (a === 'ing-agregar') { if (S.ingCurrent) agregarIngreso(S.ingCurrent, Number($('#ingCardQty').value) || 1); }
     else if (a === 'ing-q') {
@@ -1015,9 +1057,10 @@ function bind() {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas'].map(k => DB.get(k)));
   if (ingresos) S.ingresos = ingresos;
+  if (bajas) S.bajas = bajas;
   if (proveedores) S.proveedores = proveedores;
   if (productos) S.productos = productos;
   if (clientes) S.clientes = clientes;
@@ -1028,7 +1071,7 @@ async function init() {
   if (pin && pinV) S.pinV = pinV;
   if (intentos) S.intentos = intentos;
   if (S.pin) document.body.classList.add('bloqueado');
-  indexar(); calcularVendidos();
+  indexar(); calcularVendidos(); migrarAnuladas();
   bind(); poblarFormulario(); mostrar('venta'); renderTodo();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
