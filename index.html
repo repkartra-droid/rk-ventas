@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>RK Ventas</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <h1>Rep Kart <span>Ventas</span></h1>
+  <div class="top-der">
+    <span id="estado" class="pill"></span>
+    <button type="button" id="btnBloquear" class="icon-btn oscuro" hidden aria-label="Bloquear la app">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </button>
+  </div>
+</header>
+
+<main>
+  <!-- ===================== VENTA ===================== -->
+  <section id="v-venta" class="vista">
+    <div id="sinDatos" class="panel aviso" hidden>
+      <b>Todavía no cargaste los datos.</b>
+      <p>Andá a <a href="#" data-act="tab" data-v="datos">Datos</a> e importá el archivo <code>datos.json</code>.</p>
+    </div>
+
+    <form id="scanForm" class="scan" autocomplete="off">
+      <input id="scan" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
+             enterkeyhint="search" placeholder="Escaneá o escribí el código..." aria-label="Código de barras o código interno">
+      <button type="button" id="btnCam" class="icon-btn" aria-label="Escanear con la cámara">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      </button>
+      <button type="submit" class="btn primary">Buscar</button>
+    </form>
+
+    <div id="card"></div>
+
+    <div class="panel">
+      <h2>Lista de precios</h2>
+      <div id="listaSel" class="chips"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Venta actual <span id="cartCount" class="muted"></span></h2>
+      <div id="cart"></div>
+      <div class="total"><span>Total</span><b id="total">$ 0,00</b></div>
+    </div>
+
+    <div class="panel form">
+      <label>Cliente
+        <input id="cliente" type="text" list="dlClientes" autocomplete="off" placeholder="Consumidor Final">
+        <datalist id="dlClientes"></datalist>
+      </label>
+      <div class="grid3">
+        <label>Vendedor <select id="vendedor"></select></label>
+        <label>Condición <select id="condicion"></select></label>
+        <label>Medio de pago <select id="medio"></select></label>
+      </div>
+      <div class="row">
+        <button type="button" id="btnConfirmar" class="btn primary big">CONFIRMAR VENTA</button>
+        <button type="button" id="btnLimpiar" class="btn">Limpiar</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== PRODUCTOS ===================== -->
+  <section id="v-productos" class="vista" hidden>
+    <div class="panel">
+      <input id="busca" type="search" placeholder="Buscar por código, nombre o código de barras..." autocomplete="off" aria-label="Buscar productos">
+      <label class="chk"><input type="checkbox" id="soloBajo"> Mostrar solo stock bajo o sin stock</label>
+    </div>
+    <div id="listaProd"></div>
+  </section>
+
+  <!-- ===================== VENTAS ===================== -->
+  <section id="v-ventas" class="vista" hidden>
+    <div class="panel">
+      <div id="resumenVentas"></div>
+      <div class="row">
+        <button type="button" class="btn primary" data-act="exportar" data-p="1">Exportar pendientes</button>
+        <button type="button" class="btn" data-act="exportar" data-p="0">Exportar todas</button>
+      </div>
+      <p class="nota">Genera dos archivos CSV (Salidas y LibroVentas) para pasar al Excel.</p>
+    </div>
+    <div id="listaVentas"></div>
+  </section>
+
+  <!-- ===================== DATOS ===================== -->
+  <section id="v-datos" class="vista" hidden>
+    <div class="panel">
+      <h2>Datos del sistema</h2>
+      <div id="infoDatos"></div>
+      <label class="btn primary file">Importar datos (datos.json)
+        <input type="file" id="fileImport" accept=".json,application/json" hidden>
+      </label>
+      <p class="nota">El archivo <code>datos.json</code> se genera en la PC con <code>exportar-datos.ps1</code> y se pasa al dispositivo.</p>
+    </div>
+
+    <div class="panel">
+      <h2>Preferencias</h2>
+      <label class="chk"><input type="checkbox" id="autoAgregar"> Agregar a la venta automáticamente al escanear (1 unidad)</label>
+      <label>Próximo número de remito
+        <div class="row">
+          <input id="prefijo" type="text" class="w-prefijo" aria-label="Prefijo del remito">
+          <input id="nroRemito" type="number" min="1" step="1" aria-label="Número de remito">
+        </div>
+      </label>
+    </div>
+
+    <div class="panel">
+      <h2>Seguridad</h2>
+      <p id="segEstado" class="nota"></p>
+      <div class="row wrap">
+        <button type="button" id="btnPinActivar" class="btn primary">Activar PIN</button>
+        <button type="button" id="btnPinCambiar" class="btn" hidden>Cambiar PIN</button>
+        <button type="button" id="btnPinQuitar" class="btn danger" hidden>Quitar PIN</button>
+      </div>
+      <label id="lblBloqueo" hidden>Bloquear automáticamente
+        <select id="bloqueoMin">
+          <option value="1">Tras 1 minuto sin usar</option>
+          <option value="5">Tras 5 minutos sin usar</option>
+          <option value="15">Tras 15 minutos sin usar</option>
+          <option value="30">Tras 30 minutos sin usar</option>
+          <option value="0">Solo al abrir la app</option>
+        </select>
+      </label>
+      <p class="nota">El PIN evita que otras personas usen la app en este dispositivo. No cifra los datos: mantené también el bloqueo de pantalla del teléfono o la tablet.</p>
+    </div>
+
+    <div class="panel">
+      <h2>Respaldo y mantenimiento</h2>
+      <div class="row wrap">
+        <button type="button" id="btnRespaldo" class="btn">Crear respaldo (JSON)</button>
+        <button type="button" id="btnBorrarVentas" class="btn danger">Borrar ventas locales</button>
+        <button type="button" id="btnInstalar" class="btn primary" hidden>Instalar app en el dispositivo</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav class="tabs" aria-label="Secciones">
+  <button type="button" data-act="tab" data-v="venta">Venta</button>
+  <button type="button" data-act="tab" data-v="productos">Productos</button>
+  <button type="button" data-act="tab" data-v="ventas">Ventas <i id="badgeVentas" hidden></i></button>
+  <button type="button" data-act="tab" data-v="datos">Datos</button>
+</nav>
+
+<div id="camara" hidden>
+  <video id="camVideo" playsinline muted></video>
+  <div class="cam-guia"></div>
+  <p class="cam-txt">Apuntá al código de barras</p>
+  <button type="button" id="btnCamCerrar" class="btn big">Cerrar</button>
+</div>
+
+<div id="bloqueo" hidden role="dialog" aria-modal="true" aria-labelledby="bqTitulo">
+  <div class="bq-box">
+    <div class="bq-logo">Rep Kart <span>Ventas</span></div>
+    <h2 id="bqTitulo"></h2>
+    <p id="bqMsg" class="bq-msg" aria-live="polite"></p>
+    <div id="bqPuntos" class="bq-puntos" aria-hidden="true"></div>
+    <div id="bqTeclas" class="bq-teclas">
+      <button type="button" data-t="1">1</button><button type="button" data-t="2">2</button><button type="button" data-t="3">3</button>
+      <button type="button" data-t="4">4</button><button type="button" data-t="5">5</button><button type="button" data-t="6">6</button>
+      <button type="button" data-t="7">7</button><button type="button" data-t="8">8</button><button type="button" data-t="9">9</button>
+      <button type="button" data-t="del" class="aux" aria-label="Borrar">&larr;</button>
+      <button type="button" data-t="0">0</button>
+      <button type="button" data-t="ok" class="aux ok">OK</button>
+    </div>
+    <div class="bq-pie">
+      <button type="button" id="bqCancelar" class="link" hidden>Cancelar</button>
+      <button type="button" id="bqOlvide" class="link" hidden>Olvidé mi PIN</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,757 @@
+'use strict';
+
+/* ================= utilidades ================= */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const moneda = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' });
+const fm = n => moneda.format(n || 0);
+const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const redondeo = n => Math.round((n + Number.EPSILON) * 100) / 100;
+const pad = n => String(n).padStart(2, '0');
+const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`; };
+const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
+
+const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
+const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
+
+/* ================= almacenamiento local (IndexedDB) ================= */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('rk-ventas', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  get(k) {
+    return new Promise((res, rej) => {
+      const q = this.db.transaction('kv').objectStore('kv').get(k);
+      q.onsuccess = () => res(q.result);
+      q.onerror = () => rej(q.error);
+    });
+  },
+  set(k, v) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction('kv', 'readwrite');
+      t.objectStore('kv').put(v, k);
+      t.oncomplete = () => res();
+      t.onerror = () => rej(t.error);
+    });
+  },
+  clear() {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction('kv', 'readwrite');
+      t.objectStore('kv').clear();
+      t.oncomplete = () => res();
+      t.onerror = () => rej(t.error);
+    });
+  }
+};
+
+/* ================= estado ================= */
+const S = {
+  productos: [], porCodigo: new Map(), porBarras: new Map(), vendidos: new Map(),
+  clientes: [], ventas: [], meta: null,
+  cfg: {
+    vendedores: ['EDUARDO', 'COLO', 'PABLO'], condiciones: ['Contado', '15 Dias F.F.', '30 Dias F.F.', 'Cta Cte'],
+    mediosPago: ['EFECTIVO', 'TRANSFERENCIA'], vendedor: 'PABLO', condicion: 'Contado', medio: 'EFECTIVO',
+    lista: 'p', autoAgregar: false, siguienteRemito: 1, prefijoRemito: 'FV000-', bloqueoMin: 5
+  },
+  cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
+  pin: null, intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
+};
+
+const guardar = (...claves) => Promise.all(claves.map(k => DB.set(k, k === 'cfg' ? S.cfg : S[k])));
+
+function indexar() {
+  S.porCodigo.clear(); S.porBarras.clear();
+  for (const p of S.productos) {
+    p._q = norm(`${p.c} ${p.d} ${p.b || ''}`);
+    S.porCodigo.set(p.c, p);
+    if (p.b) S.porBarras.set(p.b, p);
+  }
+}
+function calcularVendidos() {
+  S.vendidos.clear();
+  for (const v of S.ventas) {
+    if (v.anulada) continue;
+    for (const it of v.items) S.vendidos.set(it.c, (S.vendidos.get(it.c) || 0) + it.q);
+  }
+}
+const disponible = c => { const p = S.porCodigo.get(c); return p ? redondeo(p.s - (S.vendidos.get(c) || 0)) : 0; };
+const precioDe = (p, l) => (typeof p[l] === 'number' && p[l] > 0 ? p[l] : 0);
+const estadoStock = p => { const d = disponible(p.c); return d <= 0 ? 'bad' : (p.m > 0 && d <= p.m ? 'warn' : 'ok'); };
+const chipStock = p => `<span class="chip ${estadoStock(p)}">Stock ${cantidad(disponible(p.c))}</span>`;
+const totalCarrito = () => redondeo(S.cart.reduce((a, x) => a + x.q * x.pu, 0));
+
+/* ================= avisos, sonido, dialogos ================= */
+let toastT;
+function toast(msg, tipo = '') {
+  const t = $('#toast');
+  t.textContent = msg; t.className = 'show ' + tipo;
+  clearTimeout(toastT); toastT = setTimeout(() => { t.className = ''; }, 2800);
+}
+let audio;
+function beep(ok = true) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = ok ? 880 : 220; g.gain.value = 0.08;
+    o.connect(g); g.connect(audio.destination); o.start(); o.stop(audio.currentTime + (ok ? 0.08 : 0.25));
+  } catch { /* sin audio */ }
+  if (navigator.vibrate) navigator.vibrate(ok ? 30 : [80, 40, 80]);
+}
+function modal({ titulo, html = '', botones }) {
+  return new Promise(res => {
+    const m = $('#modal');
+    m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h3>${esc(titulo)}</h3><div>${html}</div>
+      <div class="sheet-f">${botones.map((b, i) => `<button type="button" class="btn ${b.cls || ''}" data-m="${i}">${esc(b.t)}</button>`).join('')}</div></div>`;
+    m.hidden = false;
+    const cerrar = v => { m.hidden = true; m.innerHTML = ''; m.onclick = null; document.removeEventListener('keydown', esc27); res(v); };
+    const esc27 = e => { if (e.key === 'Escape') cerrar(undefined); };
+    document.addEventListener('keydown', esc27);
+    m.onclick = e => {
+      const b = e.target.closest('[data-m]');
+      if (b) cerrar(botones[+b.dataset.m].v); else if (e.target === m) cerrar(undefined);
+    };
+  });
+}
+const confirmar = (titulo, html, ok = 'Aceptar', cls = 'primary') =>
+  modal({ titulo, html, botones: [{ t: 'Cancelar', v: false }, { t: ok, v: true, cls }] });
+
+/* ================= navegacion ================= */
+function mostrar(v) {
+  S.vista = v;
+  $$('.vista').forEach(s => { s.hidden = s.id !== 'v-' + v; });
+  $$('.tabs button').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  if (v === 'productos') renderProductos();
+  if (v === 'ventas') renderVentas();
+  if (v === 'datos') renderDatos();
+  window.scrollTo(0, 0);
+  if (v === 'venta' && matchMedia('(pointer:fine)').matches) $('#scan').focus();
+}
+
+/* ================= venta: busqueda y tarjeta ================= */
+function buscar(texto) {
+  const t = String(texto || '').trim().replace(/^\*+|\*+$/g, '').toUpperCase();
+  if (!t) return;
+  const p = S.porBarras.get(t) || S.porCodigo.get(t);
+  if (!p) {
+    S.current = null; renderCard(); beep(false);
+    toast(`No se encontró "${t}"`, 'bad');
+    return;
+  }
+  beep(true);
+  S.current = p; S.qty = 1;
+  if (S.cfg.autoAgregar) { agregar(p, 1); } else { renderCard(); }
+}
+function procesarEscaneo(valor) {
+  $('#scan').value = '';
+  buscar(valor);
+}
+
+function renderCard() {
+  const el = $('#card'), p = S.current;
+  if (!p) { el.innerHTML = '<div class="card nada">Escaneá un código para ver precios y stock</div>'; return; }
+  const precios = LISTAS.map(l => {
+    const v = precioDe(p, l.k);
+    return `<button type="button" class="precio ${l.k === S.cfg.lista ? 'sel' : ''} ${v ? '' : 'sin'}" data-act="lista" data-l="${l.k}">
+      <small>${l.n}</small><b>${v ? fm(v) : 'Sin precio'}</b></button>`;
+  }).join('');
+  el.innerHTML = `<div class="card">
+    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div></div>${chipStock(p)}</div>
+    <div class="precios">${precios}</div>
+    <div class="row">
+      <div class="stepper"><button type="button" data-act="card-q" data-d="-1" aria-label="Menos">&minus;</button>
+        <input type="number" id="cardQty" min="1" step="any" value="${S.qty}" aria-label="Cantidad">
+        <button type="button" data-act="card-q" data-d="1" aria-label="Más">+</button></div>
+      <button type="button" class="btn primary big" data-act="agregar">Agregar a la venta</button>
+    </div></div>`;
+}
+
+function renderListaSel() {
+  $('#listaSel').innerHTML = LISTAS.map(l =>
+    `<button type="button" class="${l.k === S.cfg.lista ? 'sel' : ''}" data-act="lista" data-l="${l.k}">${l.n}</button>`).join('');
+}
+function setLista(l) {
+  S.cfg.lista = l;
+  for (const x of S.cart) {
+    if (x.manual) continue;
+    const p = S.porCodigo.get(x.c);
+    x.lista = l; x.pu = p ? precioDe(p, l) : 0;
+  }
+  guardar('cfg');
+  renderListaSel(); renderCard(); renderCart();
+}
+
+/* ================= venta: carrito ================= */
+function agregar(p, q) {
+  q = Number(q) > 0 ? Number(q) : 1;
+  const l = S.cfg.lista, pu = precioDe(p, l);
+  const ex = S.cart.find(x => x.c === p.c && !x.manual && x.lista === l);
+  if (ex) ex.q = redondeo(ex.q + q); else S.cart.push({ c: p.c, d: p.d, q, lista: l, pu, manual: false });
+  const enCarro = S.cart.filter(x => x.c === p.c).reduce((a, x) => a + x.q, 0);
+  if (enCarro > disponible(p.c)) toast(`Stock insuficiente de ${p.c} (disponible ${cantidad(disponible(p.c))})`, 'bad');
+  else if (!pu) toast(`${p.c} no tiene precio en ${nombreLista(l)}: ingresalo en la venta`, 'bad');
+  else toast(`Agregado: ${p.c}`, 'ok');
+  S.current = null; S.qty = 1;
+  renderCard(); renderCart();
+  if (matchMedia('(pointer:fine)').matches) $('#scan').focus();
+}
+
+function renderCart() {
+  const el = $('#cart');
+  $('#cartCount').textContent = S.cart.length ? `(${S.cart.length})` : '';
+  if (!S.cart.length) { el.innerHTML = '<p class="vacio">Todavía no agregaste productos.</p>'; actualizarTotal(); return; }
+  el.innerHTML = S.cart.map((x, i) => `
+    <div class="line">
+      <div class="l-info"><b>${esc(x.d)}</b><small>${esc(x.c)} · ${x.manual ? 'Precio manual' : esc(nombreLista(x.lista))}</small></div>
+      <div class="l-ctl">
+        <div class="stepper sm"><button type="button" data-act="cart-q" data-i="${i}" data-d="-1" aria-label="Menos">&minus;</button>
+          <input type="number" inputmode="decimal" min="0" step="any" value="${x.q}" data-f="q" data-i="${i}" aria-label="Cantidad">
+          <button type="button" data-act="cart-q" data-i="${i}" data-d="1" aria-label="Más">+</button></div>
+        <label class="pu-wrap">$<input type="number" inputmode="decimal" min="0" step="any" value="${x.pu || ''}" placeholder="Precio"
+          data-f="pu" data-i="${i}" class="${x.pu > 0 ? '' : 'falta'}" aria-label="Precio unitario"></label>
+      </div>
+      <div class="l-sub" id="sub-${i}">${fm(x.q * x.pu)}</div>
+      <button type="button" class="x" data-act="cart-del" data-i="${i}" aria-label="Quitar">&times;</button>
+    </div>`).join('');
+  actualizarTotal();
+}
+const actualizarTotal = () => { $('#total').textContent = fm(totalCarrito()); };
+
+function limpiarVenta() {
+  S.cart = []; S.current = null; S.qty = 1;
+  $('#cliente').value = '';
+  renderCard(); renderCart();
+}
+
+async function confirmarVenta() {
+  if (!S.cart.length) return toast('Agregá productos a la venta', 'bad');
+  if (S.cart.some(x => !(x.q > 0))) return toast('Hay productos con cantidad 0', 'bad');
+  if (S.cart.some(x => !(x.pu > 0))) return toast('Hay productos sin precio: ingresalo antes de confirmar', 'bad');
+
+  const porCodigo = new Map();
+  for (const x of S.cart) porCodigo.set(x.c, (porCodigo.get(x.c) || 0) + x.q);
+  const faltan = [...porCodigo].filter(([c, q]) => q > disponible(c));
+  if (faltan.length) {
+    const html = '<ul>' + faltan.map(([c, q]) => `<li>${esc(c)}: pedís ${cantidad(q)}, hay ${cantidad(disponible(c))}</li>`).join('') + '</ul>';
+    if (!await confirmar('Stock insuficiente', html + '<p>¿Confirmar la venta igual?</p>', 'Confirmar igual')) return;
+  }
+
+  const cliente = $('#cliente').value.trim() || 'Consumidor Final';
+  const remito = S.cfg.siguienteRemito;
+  const venta = {
+    id: uid(), remito, nro: S.cfg.prefijoRemito + remito, fecha: new Date().toISOString(),
+    cliente, vendedor: S.cfg.vendedor, condicion: S.cfg.condicion, medio: S.cfg.medio,
+    items: S.cart.map(x => ({ c: x.c, d: x.d, q: x.q, pu: x.pu, lista: x.manual ? 'manual' : x.lista })),
+    total: totalCarrito(), anulada: false, exportada: false
+  };
+  S.ventas.push(venta);
+  S.cfg.siguienteRemito = remito + 1;
+  calcularVendidos();
+  await guardar('ventas', 'cfg');
+  limpiarVenta();
+  beep(true);
+  toast(`Venta ${venta.nro} confirmada · ${fm(venta.total)}`, 'ok');
+  renderEstado(); renderBadge();
+}
+
+/* ================= productos ================= */
+function renderProductos() {
+  const q = norm($('#busca').value).split(/\s+/).filter(Boolean);
+  const bajo = $('#soloBajo').checked;
+  const res = S.productos.filter(p => q.every(t => p._q.includes(t)) && (!bajo || estadoStock(p) !== 'ok'));
+  const el = $('#listaProd');
+  if (!S.productos.length) { el.innerHTML = '<p class="vacio">Sin datos. Importá datos.json en la pestaña Datos.</p>'; return; }
+  const MAX = 80;
+  el.innerHTML = res.slice(0, MAX).map(p => {
+    const v = precioDe(p, 'p');
+    return `<div class="item" data-act="prod" data-c="${esc(p.c)}"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}</small></div>
+      <div class="r">${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small></div></div>`;
+  }).join('') + (res.length > MAX ? `<p class="vacio">Mostrando ${MAX} de ${res.length}. Afiná la búsqueda.</p>` : '')
+    + (!res.length ? '<p class="vacio">Sin resultados.</p>' : '');
+}
+
+async function detalleProducto(c) {
+  const p = S.porCodigo.get(c); if (!p) return;
+  const filas = LISTAS.map(l => `<div class="kv"><span>${l.n}</span><b>${precioDe(p, l.k) ? fm(precioDe(p, l.k)) : 'Sin precio'}</b></div>`).join('');
+  const html = `<p class="muted">${esc(p.d)}</p>
+    <div class="kv"><span>Código</span><b>${esc(p.c)}</b></div>
+    <div class="kv"><span>Código de barras</span><b>${esc(p.b || '-')}</b></div>
+    <div class="kv"><span>Stock actual</span><b>${cantidad(disponible(p.c))}</b></div>
+    <div class="kv"><span>Stock mínimo</span><b>${cantidad(p.m || 0)}</b></div>${filas}`;
+  const r = await modal({ titulo: p.c, html, botones: [{ t: 'Cerrar', v: false }, { t: 'Agregar a la venta', v: true, cls: 'primary' }] });
+  if (r) { S.current = p; S.qty = 1; mostrar('venta'); renderCard(); }
+}
+
+/* ================= ventas realizadas ================= */
+function renderVentas() {
+  const activas = S.ventas.filter(v => !v.anulada);
+  const pend = activas.filter(v => !v.exportada);
+  $('#resumenVentas').innerHTML = `
+    <div class="kv"><span>Ventas guardadas en este dispositivo</span><b>${activas.length}</b></div>
+    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length} · ${fm(pend.reduce((a, v) => a + v.total, 0))}</b></div>`;
+  const el = $('#listaVentas');
+  if (!S.ventas.length) { el.innerHTML = '<p class="vacio">Todavía no hay ventas.</p>'; return; }
+  el.innerHTML = [...S.ventas].reverse().map(v => `
+    <details class="venta ${v.anulada ? 'anulada' : ''}">
+      <summary><div><b>${esc(v.nro)}</b> · ${esc(v.cliente)}<br><small class="muted">${fechaHora(v.fecha)} · ${esc(v.vendedor)} · ${esc(v.medio)}
+        ${v.anulada ? ' · ANULADA' : (v.exportada ? ' · exportada' : '')}</small></div><b>${fm(v.total)}</b></summary>
+      ${v.items.map(i => `<div class="lin"><span>${cantidad(i.q)} × ${esc(i.c)} <small class="muted">${esc(i.d)}</small></span><span>${fm(i.q * i.pu)}</span></div>`).join('')}
+      ${v.anulada ? '' : `<div class="acc"><button type="button" class="btn danger" data-act="anular" data-id="${esc(v.id)}">Anular venta</button></div>`}
+    </details>`).join('');
+}
+function renderBadge() {
+  const n = S.ventas.filter(v => !v.anulada && !v.exportada).length;
+  const b = $('#badgeVentas'); b.hidden = !n; b.textContent = n;
+}
+async function anularVenta(id) {
+  const v = S.ventas.find(x => x.id === id); if (!v) return;
+  if (!await confirmar('Anular venta', `<p>Se anula <b>${esc(v.nro)}</b> (${fm(v.total)}) y se devuelve el stock.</p>`, 'Anular', 'danger')) return;
+  v.anulada = true; calcularVendidos(); await guardar('ventas');
+  renderVentas(); renderBadge(); toast('Venta anulada');
+}
+
+/* ================= exportar ================= */
+const celda = v => { v = String(v ?? ''); return /[;"\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+const csv = (cab, filas) => '﻿' + [cab, ...filas].map(f => f.map(celda).join(';')).join('\r\n') + '\r\n';
+const dec = n => String(redondeo(n)).replace('.', ',');
+const sello = () => { const d = new Date(); return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`; };
+
+async function entregar(archivos) {
+  const files = archivos.map(a => new File([a.texto], a.nombre, { type: a.tipo }));
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files, title: 'RK Ventas' }); return true; }
+    catch (e) { if (e.name === 'AbortError') return false; }
+  }
+  files.forEach((f, i) => setTimeout(() => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }, i * 400));
+  return true;
+}
+
+async function exportar(soloPendientes) {
+  const vs = S.ventas.filter(v => !v.anulada && (!soloPendientes || !v.exportada));
+  if (!vs.length) return toast('No hay ventas para exportar', 'bad');
+  const sal = [], lib = [];
+  for (const v of vs) {
+    const f = fechaCorta(v.fecha);
+    for (const it of v.items) sal.push([v.nro, f, dec(it.q), it.c, v.cliente, v.vendedor]);
+    lib.push([v.remito, f, v.cliente, dec(v.total), v.vendedor, v.condicion, v.medio]);
+  }
+  const s = sello();
+  const ok = await entregar([
+    { nombre: `salidas_${s}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Fecha', 'Cantidad', 'Codigo Producto', 'Cliente', 'Vendedor'], sal) },
+    { nombre: `libroventas_${s}.csv`, tipo: 'text/csv', texto: csv(['REMITO', 'FECHA', 'CLIENTE', 'IMPORTE', 'vendedor', 'Condicion de Venta', 'MEDIO PAGO'], lib) }
+  ]);
+  if (ok) { vs.forEach(v => { v.exportada = true; }); await guardar('ventas'); renderVentas(); renderBadge(); toast(`${vs.length} ventas exportadas`, 'ok'); }
+}
+
+async function respaldo() {
+  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, productos: S.productos, clientes: S.clientes, meta: S.meta };
+  const lim = obj.productos.map(({ _q, ...p }) => p);
+  obj.productos = lim;
+  if (await entregar([{ nombre: `respaldo_rk_${sello()}.json`, tipo: 'application/json', texto: JSON.stringify(obj) }])) toast('Respaldo creado', 'ok');
+}
+
+/* ================= importar datos ================= */
+async function importar(obj) {
+  if (obj && obj.tipo === 'respaldo') {
+    if (!await confirmar('Restaurar respaldo', '<p>Se reemplazan todos los datos y ventas de este dispositivo por los del respaldo.</p>', 'Restaurar', 'danger')) return;
+    S.productos = obj.productos || []; S.clientes = obj.clientes || []; S.ventas = obj.ventas || []; S.meta = obj.meta || null;
+    Object.assign(S.cfg, obj.cfg || {});
+  } else if (obj && Array.isArray(obj.productos) && obj.productos.length) {
+    let mantener = false;
+    const locales = S.ventas.filter(v => !v.anulada).length;
+    if (locales) {
+      const r = await modal({
+        titulo: 'Ventas locales', botones: [
+          { t: 'Cancelar', v: 'x' }, { t: 'Mantenerlas', v: 'mantener' }, { t: 'Borrarlas', v: 'borrar', cls: 'primary' }],
+        html: `<p>Hay <b>${locales}</b> ventas guardadas en este dispositivo.</p>
+          <p><b>Borrarlas</b> si ya están cargadas en el Excel (los datos nuevos ya las incluyen).<br>
+          <b>Mantenerlas</b> si todavía no las pasaste: se seguirán descontando del stock.</p>`
+      });
+      if (!r || r === 'x') return;
+      mantener = r === 'mantener';
+    }
+    S.productos = obj.productos; S.clientes = obj.clientes || [];
+    S.meta = { generado: obj.generado, origen: obj.origen, importado: new Date().toISOString() };
+    for (const k of ['vendedores', 'condiciones', 'mediosPago']) if (Array.isArray(obj[k]) && obj[k].length) S.cfg[k] = obj[k];
+    if (obj.prefijoRemito) S.cfg.prefijoRemito = obj.prefijoRemito;
+    const sig = Number(obj.siguienteRemito) || 1;
+    S.cfg.siguienteRemito = mantener ? Math.max(sig, S.cfg.siguienteRemito) : sig;
+    if (!mantener) S.ventas = [];
+  } else {
+    return toast('El archivo no tiene el formato esperado', 'bad');
+  }
+  indexar(); calcularVendidos();
+  S.cart = []; S.current = null;
+  await guardar('productos', 'clientes', 'ventas', 'meta', 'cfg');
+  poblarFormulario(); renderTodo();
+  toast(`Datos cargados: ${S.productos.length} productos`, 'ok');
+}
+
+/* ================= datos / preferencias ================= */
+function renderDatos() {
+  const m = S.meta;
+  $('#infoDatos').innerHTML = `
+    <div class="kv"><span>Productos</span><b>${S.productos.length}</b></div>
+    <div class="kv"><span>Clientes</span><b>${S.clientes.length}</b></div>
+    <div class="kv"><span>Datos generados</span><b>${m && m.generado ? esc(m.generado) : '-'}</b></div>
+    <div class="kv"><span>Importados</span><b>${m && m.importado ? fechaHora(m.importado) : '-'}</b></div>
+    <div class="kv"><span>Origen</span><b>${m && m.origen ? esc(m.origen) : '-'}</b></div>`;
+  $('#autoAgregar').checked = !!S.cfg.autoAgregar;
+  $('#prefijo').value = S.cfg.prefijoRemito;
+  $('#nroRemito').value = S.cfg.siguienteRemito;
+  $('#btnInstalar').hidden = !S.instalar;
+}
+
+function opciones(sel, lista, valor) {
+  const l = lista.includes(valor) || !valor ? lista : [valor, ...lista];
+  sel.innerHTML = l.map(v => `<option ${v === valor ? 'selected' : ''}>${esc(v)}</option>`).join('');
+}
+function poblarFormulario() {
+  opciones($('#vendedor'), S.cfg.vendedores, S.cfg.vendedor);
+  opciones($('#condicion'), S.cfg.condiciones, S.cfg.condicion);
+  opciones($('#medio'), S.cfg.mediosPago, S.cfg.medio);
+  $('#dlClientes').innerHTML = S.clientes.map(c => `<option value="${esc(c)}">`).join('');
+}
+
+function renderEstado() {
+  const e = $('#estado');
+  if (!S.productos.length) { e.textContent = 'Sin datos'; e.className = 'pill sin'; return; }
+  e.textContent = (navigator.onLine ? '' : 'Sin conexión · ') + `${S.productos.length} productos`;
+  e.className = 'pill' + (navigator.onLine ? '' : ' off');
+}
+function renderTodo() {
+  $('#sinDatos').hidden = S.productos.length > 0;
+  renderEstado(); renderBadge(); renderListaSel(); renderCard(); renderCart(); renderSeguridad();
+  if (S.vista === 'productos') renderProductos();
+  if (S.vista === 'ventas') renderVentas();
+  if (S.vista === 'datos') renderDatos();
+}
+
+/* ================= camara ================= */
+const Cam = { stream: null, timer: null, det: null };
+async function abrirCamara() {
+  if (!('BarcodeDetector' in window)) return toast('Este navegador no lee códigos con la cámara. Usá un lector o escribí el código.', 'bad');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('La cámara no está disponible (se necesita https).', 'bad');
+  try {
+    Cam.det = new BarcodeDetector({ formats: await BarcodeDetector.getSupportedFormats() });
+    Cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    const v = $('#camVideo'); v.srcObject = Cam.stream; await v.play();
+    $('#camara').hidden = false;
+    Cam.timer = setInterval(async () => {
+      try {
+        const r = await Cam.det.detect(v);
+        if (r.length) { const val = r[0].rawValue; cerrarCamara(); procesarEscaneo(val); }
+      } catch { /* frame no listo */ }
+    }, 180);
+  } catch (e) {
+    cerrarCamara();
+    toast('No se pudo abrir la cámara: ' + (e.name === 'NotAllowedError' ? 'permiso denegado' : e.message), 'bad');
+  }
+}
+function cerrarCamara() {
+  clearInterval(Cam.timer); Cam.timer = null;
+  if (Cam.stream) Cam.stream.getTracks().forEach(t => t.stop());
+  Cam.stream = null; $('#camara').hidden = true;
+}
+
+/* ================= PIN y bloqueo ================= */
+const PIN_MIN = 4, PIN_MAX = 8, PIN_ITER = 150000, ESPERA_BASE = 30000, ESPERA_MAX = 900000;
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const hayCrypto = () => !!(window.crypto && crypto.subtle);
+
+async function derivarPin(pin, salt, iter) {
+  const clave = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  return crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, clave, 256);
+}
+async function crearRegistroPin(pin) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return { salt: b64(salt), iter: PIN_ITER, largo: pin.length, hash: b64(await derivarPin(pin, salt, PIN_ITER)) };
+}
+async function verificarPin(pin) {
+  return b64(await derivarPin(pin, unb64(S.pin.salt), S.pin.iter)) === S.pin.hash;
+}
+const esperaRestante = () => Math.max(0, S.intentos.hasta - Date.now());
+
+// valida contra el PIN guardado y aplica la espera creciente tras 5 errores seguidos
+async function validarPinGuardado(pin) {
+  if (esperaRestante() > 0) return { ok: false, msg: '', espera: esperaRestante() };
+  if (await verificarPin(pin)) {
+    S.intentos = { fallos: 0, hasta: 0 }; await DB.set('pinIntentos', S.intentos);
+    return { ok: true };
+  }
+  S.intentos.fallos++;
+  let espera = 0;
+  if (S.intentos.fallos % 5 === 0) {
+    espera = Math.min(ESPERA_BASE * 2 ** (S.intentos.fallos / 5 - 1), ESPERA_MAX);
+    S.intentos.hasta = Date.now() + espera;
+  }
+  await DB.set('pinIntentos', S.intentos);
+  const quedan = 5 - (S.intentos.fallos % 5);
+  return { ok: false, espera, msg: espera ? '' : `PIN incorrecto. Quedan ${quedan} intento${quedan === 1 ? '' : 's'} antes de una espera.` };
+}
+
+/* teclado numerico en pantalla (sirve para bloquear, crear y confirmar el PIN) */
+const Pad = { buf: '', cfg: null, fin: null, timer: null, bloq: false, ocupado: false };
+function padAbrir(cfg) {
+  return new Promise(res => {
+    Pad.cfg = cfg; Pad.buf = ''; Pad.fin = res; Pad.ocupado = false;
+    $('#bqTitulo').textContent = cfg.titulo;
+    padMsg(cfg.msg || '');
+    $('#bqCancelar').hidden = !cfg.cancelable;
+    $('#bqOlvide').hidden = !cfg.olvide;
+    $('#bloqueo').hidden = false;
+    padPuntos();
+    padEspera(cfg.espera || 0);
+  });
+}
+function padCerrar(valor) {
+  clearInterval(Pad.timer);
+  $('#bloqueo').hidden = true;
+  const f = Pad.fin; Pad.fin = null; Pad.cfg = null; Pad.buf = ''; Pad.bloq = false;
+  if (f) f(valor);
+}
+function padMsg(texto, error = false) {
+  const m = $('#bqMsg'); m.textContent = texto; m.classList.toggle('err', error);
+}
+function padPuntos() {
+  const n = Pad.cfg.largo || Math.max(PIN_MIN, Pad.buf.length);
+  $('#bqPuntos').innerHTML = Array.from({ length: n }, (_, i) => `<i class="${i < Pad.buf.length ? 'on' : ''}"></i>`).join('');
+}
+function padEspera(ms) {
+  clearInterval(Pad.timer);
+  const teclas = $('#bqTeclas');
+  if (ms <= 0) { Pad.bloq = false; teclas.classList.remove('off'); return; }
+  const hasta = Date.now() + ms;
+  Pad.bloq = true; teclas.classList.add('off');
+  const tick = () => {
+    const r = hasta - Date.now();
+    if (r <= 0) { clearInterval(Pad.timer); Pad.bloq = false; teclas.classList.remove('off'); padMsg(Pad.cfg ? Pad.cfg.msg || '' : ''); }
+    else padMsg(`Demasiados intentos. Esperá ${Math.ceil(r / 1000)} s.`, true);
+  };
+  tick(); Pad.timer = setInterval(tick, 500);
+}
+async function padEnviar() {
+  if (!Pad.cfg || Pad.bloq || Pad.ocupado || Pad.buf.length < PIN_MIN) return;
+  Pad.ocupado = true;
+  const pin = Pad.buf;
+  const r = Pad.cfg.validar ? await Pad.cfg.validar(pin) : { ok: true };
+  Pad.ocupado = false;
+  if (!Pad.cfg) return;
+  if (r.ok) return padCerrar(pin);
+  Pad.buf = ''; padPuntos();
+  const pts = $('#bqPuntos'); pts.classList.remove('sacudir'); void pts.offsetWidth; pts.classList.add('sacudir');
+  beep(false);
+  if (r.espera) padEspera(r.espera);
+  if (r.msg) padMsg(r.msg, true);
+}
+function padTecla(t) {
+  if (!Pad.cfg || Pad.bloq || Pad.ocupado) return;
+  if (t === 'ok') { padEnviar(); return; }
+  if (t === 'del') Pad.buf = Pad.buf.slice(0, -1);
+  else if (Pad.buf.length < (Pad.cfg.largo || PIN_MAX)) { Pad.buf += t; if ($('#bqMsg').classList.contains('err')) padMsg(Pad.cfg.msg || ''); }
+  padPuntos();
+  if (Pad.cfg.largo && Pad.buf.length === Pad.cfg.largo) padEnviar();
+}
+function padTeclado(e) {
+  if ($('#bloqueo').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (/^\d$/.test(e.key)) padTecla(e.key);
+  else if (e.key === 'Backspace') padTecla('del');
+  else if (e.key === 'Enter') padTecla('ok');
+  else if (e.key === 'Escape') { if (Pad.cfg && Pad.cfg.cancelable) padCerrar(null); }
+  else return;
+  e.preventDefault();
+}
+
+async function bloquear() {
+  if (!S.pin || S.bloqueado) return;
+  S.bloqueado = true;
+  cerrarCamara();
+  document.body.classList.add('bloqueado');
+  await padAbrir({ titulo: 'App bloqueada', msg: 'Ingresá tu PIN', largo: S.pin.largo, olvide: true, espera: esperaRestante(), validar: validarPinGuardado });
+  S.bloqueado = false;
+  S.ultimaActividad = Date.now();
+  document.body.classList.remove('bloqueado');
+  if (S.vista === 'venta' && matchMedia('(pointer:fine)').matches) $('#scan').focus();
+}
+function revisarInactividad() {
+  if (!S.pin || S.bloqueado || !S.cfg.bloqueoMin) return;
+  if (Date.now() - S.ultimaActividad > S.cfg.bloqueoMin * 60000) bloquear();
+}
+
+async function elegirPinNuevo(titulo) {
+  const uno = await padAbrir({ titulo, msg: `Elegí un PIN de ${PIN_MIN} a ${PIN_MAX} números`, cancelable: true });
+  if (!uno) return null;
+  const dos = await padAbrir({
+    titulo: 'Repetí el PIN', msg: 'Ingresalo otra vez para confirmar', cancelable: true,
+    validar: async p => (p === uno ? { ok: true } : { ok: false, msg: 'No coincide. Probá de nuevo.' })
+  });
+  return dos ? uno : null;
+}
+const pedirPinActual = titulo => padAbrir({
+  titulo, msg: 'Ingresá tu PIN actual', largo: S.pin.largo, cancelable: true, espera: esperaRestante(), validar: validarPinGuardado
+});
+async function guardarPinNuevo(pin) {
+  S.pin = await crearRegistroPin(pin);
+  S.intentos = { fallos: 0, hasta: 0 };
+  await DB.set('pin', S.pin); await DB.set('pinIntentos', S.intentos);
+  S.ultimaActividad = Date.now();
+  renderSeguridad();
+}
+async function activarPin() {
+  if (!hayCrypto()) return toast('El PIN necesita una conexión segura (https). Instalá la app desde su dirección https.', 'bad');
+  const pin = await elegirPinNuevo('Nuevo PIN');
+  if (!pin) return;
+  await guardarPinNuevo(pin);
+  toast('PIN activado', 'ok');
+}
+async function cambiarPin() {
+  if (!await pedirPinActual('Cambiar PIN')) return;
+  const pin = await elegirPinNuevo('PIN nuevo');
+  if (!pin) return;
+  await guardarPinNuevo(pin);
+  toast('PIN cambiado', 'ok');
+}
+async function quitarPin() {
+  if (!await pedirPinActual('Quitar PIN')) return;
+  if (!await confirmar('Quitar PIN', '<p>La app dejará de pedir PIN en este dispositivo.</p>', 'Quitar', 'danger')) return;
+  S.pin = null; S.intentos = { fallos: 0, hasta: 0 };
+  await DB.set('pin', null); await DB.set('pinIntentos', S.intentos);
+  renderSeguridad();
+  toast('PIN quitado');
+}
+async function olvidePin() {
+  if (!confirm('Se borrarán TODOS los datos y ventas de este dispositivo y se quitará el PIN.\nLas ventas que no exportaste se pierden.\n\n¿Continuar?')) return;
+  if ((prompt('Para confirmar escribí BORRAR') || '').trim().toUpperCase() !== 'BORRAR') return;
+  await DB.clear();
+  location.reload();
+}
+function renderSeguridad() {
+  const on = !!S.pin;
+  $('#segEstado').textContent = on ? `PIN activado (${S.pin.largo} números).` : 'Sin PIN: cualquiera que abra la app puede usarla.';
+  $('#btnPinActivar').hidden = on; $('#btnPinCambiar').hidden = !on; $('#btnPinQuitar').hidden = !on;
+  $('#lblBloqueo').hidden = !on; $('#bloqueoMin').value = String(S.cfg.bloqueoMin);
+  $('#btnBloquear').hidden = !on;
+}
+
+/* ================= eventos ================= */
+function bind() {
+  $('#btnPinActivar').addEventListener('click', activarPin);
+  $('#btnPinCambiar').addEventListener('click', cambiarPin);
+  $('#btnPinQuitar').addEventListener('click', quitarPin);
+  $('#btnBloquear').addEventListener('click', bloquear);
+  $('#bloqueoMin').addEventListener('change', e => { S.cfg.bloqueoMin = Number(e.target.value); guardar('cfg'); });
+  $('#bqTeclas').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (b) padTecla(b.dataset.t); });
+  $('#bqCancelar').addEventListener('click', () => padCerrar(null));
+  $('#bqOlvide').addEventListener('click', olvidePin);
+  document.addEventListener('keydown', padTeclado);
+  for (const ev of ['pointerdown', 'keydown', 'input']) document.addEventListener(ev, () => { S.ultimaActividad = Date.now(); }, { capture: true, passive: true });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) revisarInactividad(); });
+  setInterval(revisarInactividad, 10000);
+
+  $('#scanForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#scan').value; $('#scan').value = ''; buscar(v); });
+  $('#btnCam').addEventListener('click', abrirCamara);
+  $('#btnCamCerrar').addEventListener('click', cerrarCamara);
+  $('#btnConfirmar').addEventListener('click', confirmarVenta);
+  $('#btnLimpiar').addEventListener('click', async () => {
+    if (S.cart.length && !await confirmar('Limpiar venta', '<p>Se descartan los productos de la venta actual.</p>', 'Limpiar', 'danger')) return;
+    limpiarVenta();
+  });
+  $('#busca').addEventListener('input', renderProductos);
+  $('#soloBajo').addEventListener('change', renderProductos);
+
+  for (const [id, clave] of [['vendedor', 'vendedor'], ['condicion', 'condicion'], ['medio', 'medio']]) {
+    $('#' + id).addEventListener('change', e => { S.cfg[clave] = e.target.value; guardar('cfg'); });
+  }
+  $('#autoAgregar').addEventListener('change', e => { S.cfg.autoAgregar = e.target.checked; guardar('cfg'); });
+  $('#prefijo').addEventListener('change', e => { S.cfg.prefijoRemito = e.target.value; guardar('cfg'); });
+  $('#nroRemito').addEventListener('change', e => { const n = parseInt(e.target.value, 10); if (n > 0) { S.cfg.siguienteRemito = n; guardar('cfg'); } else e.target.value = S.cfg.siguienteRemito; });
+
+  $('#fileImport').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    let obj;
+    try { obj = JSON.parse((await f.text()).replace(/^﻿/, '')); } catch { return toast('El archivo no es un JSON válido', 'bad'); }
+    importar(obj);
+  });
+  $('#btnRespaldo').addEventListener('click', respaldo);
+  $('#btnBorrarVentas').addEventListener('click', async () => {
+    if (!S.ventas.length) return toast('No hay ventas locales');
+    if (!await confirmar('Borrar ventas locales', `<p>Se borran <b>${S.ventas.length}</b> ventas de este dispositivo. El stock vuelve al de los datos importados. No se puede deshacer.</p>`, 'Borrar', 'danger')) return;
+    S.ventas = []; calcularVendidos(); await guardar('ventas'); renderTodo(); toast('Ventas locales borradas');
+  });
+  $('#btnInstalar').addEventListener('click', async () => {
+    if (!S.instalar) return;
+    S.instalar.prompt(); await S.instalar.userChoice; S.instalar = null; $('#btnInstalar').hidden = true;
+  });
+
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const a = b.dataset.act, i = +b.dataset.i;
+    if (b.tagName === 'A') e.preventDefault();
+    if (a === 'tab') mostrar(b.dataset.v);
+    else if (a === 'lista') setLista(b.dataset.l);
+    else if (a === 'card-q') { S.qty = Math.max(1, redondeo((Number($('#cardQty').value) || 1) + Number(b.dataset.d))); $('#cardQty').value = S.qty; }
+    else if (a === 'agregar') { if (S.current) agregar(S.current, Number($('#cardQty').value) || 1); }
+    else if (a === 'cart-q') {
+      const x = S.cart[i]; if (!x) return;
+      x.q = redondeo(x.q + Number(b.dataset.d));
+      if (x.q <= 0) S.cart.splice(i, 1);
+      renderCart();
+    }
+    else if (a === 'cart-del') { S.cart.splice(i, 1); renderCart(); }
+    else if (a === 'prod') detalleProducto(b.dataset.c);
+    else if (a === 'anular') anularVenta(b.dataset.id);
+    else if (a === 'exportar') exportar(b.dataset.p === '1');
+  });
+
+  document.addEventListener('input', e => {
+    const t = e.target; if (!t.dataset || !t.dataset.f) return;
+    const x = S.cart[+t.dataset.i]; if (!x) return;
+    const v = parseFloat(String(t.value).replace(',', '.'));
+    if (t.dataset.f === 'q') x.q = isNaN(v) || v < 0 ? 0 : v;
+    else { x.pu = isNaN(v) || v < 0 ? 0 : v; x.manual = true; t.classList.toggle('falta', !(x.pu > 0)); }
+    const sub = $('#sub-' + t.dataset.i); if (sub) sub.textContent = fm(x.q * x.pu);
+    actualizarTotal();
+  });
+
+  window.addEventListener('online', renderEstado);
+  window.addEventListener('offline', renderEstado);
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.instalar = e; if (S.vista === 'datos') renderDatos(); });
+}
+
+/* ================= inicio ================= */
+async function init() {
+  try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
+  const [productos, clientes, ventas, cfg, meta, pin, intentos] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos'].map(k => DB.get(k)));
+  if (productos) S.productos = productos;
+  if (clientes) S.clientes = clientes;
+  if (ventas) S.ventas = ventas;
+  if (meta) S.meta = meta;
+  if (cfg) Object.assign(S.cfg, cfg);
+  if (pin) S.pin = pin;
+  if (intentos) S.intentos = intentos;
+  if (S.pin) document.body.classList.add('bloqueado');
+  indexar(); calcularVendidos();
+  bind(); poblarFormulario(); mostrar('venta'); renderTodo();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (S.pin) {
+    if (hayCrypto()) await bloquear();
+    else padAbrir({ titulo: 'App bloqueada', msg: 'Abrí la app desde su dirección https para poder desbloquearla.', largo: S.pin.largo, validar: async () => ({ ok: false, msg: 'Se necesita conexión segura (https).' }) });
+  }
+}
+init();
