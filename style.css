@@ -197,8 +197,8 @@ body.bloqueado { padding-bottom: 0; }
 #modal { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
 .sheet { background: var(--panel); width: 100%; max-width: 560px; border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 90vh; overflow: auto; }
 .sheet h3 { margin: 0 0 8px; }
-.sheet-f { display: flex; gap: 8px; margin-top: 14px; }
-.sheet-f .btn { flex: 1; }
+.sheet-f { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.sheet-f .btn { flex: 1 1 130px; }
 @media (min-width: 640px) { #modal { align-items: center; } .sheet { border-radius: 18px; } }
 #toast {
   position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom)); transform: translate(-50%, 20px);

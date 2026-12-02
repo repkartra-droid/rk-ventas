@@ -486,12 +486,44 @@ const csv = (cab, filas) => '﻿' + [cab, ...filas].map(f => f.map(celda).join('
 const dec = n => String(redondeo(n)).replace('.', ',');
 const sello = () => { const d = new Date(); return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`; };
 
+// Pregunta que hacer con el archivo: compartir, elegir una carpeta (si el navegador lo permite) o guardar en Descargas.
 async function entregar(archivos) {
   const files = archivos.map(a => new File([a.texto], a.nombre, { type: a.tipo }));
-  if (navigator.canShare && navigator.canShare({ files })) {
+  const puedeCompartir = !!(navigator.canShare && navigator.canShare({ files }));
+  const puedeCarpeta = typeof window.showDirectoryPicker === 'function';
+  const botones = [{ t: 'Cancelar', v: 'x' }];
+  if (puedeCompartir) botones.push({ t: 'Compartir…', v: 'compartir' });
+  if (puedeCarpeta) botones.push({ t: 'Elegir carpeta…', v: 'carpeta', cls: 'primary' });
+  botones.push({ t: 'Guardar en Descargas', v: 'descargar', cls: puedeCarpeta ? '' : 'primary' });
+  const r = await modal({
+    titulo: files.length > 1 ? 'Guardar archivos' : 'Guardar archivo', botones,
+    html: `<p>${files.map(f => esc(f.name)).join('<br>')}</p>` + (puedeCarpeta ? '' :
+      '<p class="nota">Para elegir en qué carpeta se guarda: en Chrome abrí el menú ⋮ → Configuración → Descargas y activá "Preguntar dónde guardar los archivos". También podés usar Compartir y mandarlo a Drive u otra app.</p>')
+  });
+  if (!r || r === 'x') return false;
+  if (r === 'compartir') {
     try { await navigator.share({ files, title: 'RK Ventas' }); return true; }
     catch (e) { if (e.name === 'AbortError') return false; }
+  } else if (r === 'carpeta') {
+    try {
+      const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+      for (const f of files) {
+        const h = await dir.getFileHandle(f.name, { create: true });
+        const w = await h.createWritable(); await w.write(f); await w.close();
+      }
+      toast('Guardado en la carpeta elegida', 'ok');
+      return true;
+    } catch (e) {
+      if (e.name === 'AbortError') return false;
+      toast('No se pudo guardar en esa carpeta: se guarda en Descargas', 'bad');
+    }
   }
+  descargarArchivos(files);
+  toast('Guardado en la carpeta de Descargas', 'ok');
+  return true;
+}
+
+function descargarArchivos(files) {
   files.forEach((f, i) => setTimeout(() => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click();
