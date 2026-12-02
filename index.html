@@ -94,6 +94,48 @@
     <div id="listaVentas"></div>
   </section>
 
+  <!-- ===================== INGRESO DE MERCADERIA ===================== -->
+  <section id="v-ingreso" class="vista" hidden>
+    <form id="scanIngForm" class="scan" autocomplete="off">
+      <input id="scanIng" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
+             enterkeyhint="search" placeholder="Escaneá o escribí el producto que llegó..." aria-label="Código del producto recibido">
+      <button type="button" id="btnCamIng" class="icon-btn" aria-label="Escanear con la cámara">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      </button>
+      <button type="submit" class="btn primary">Buscar</button>
+    </form>
+
+    <div id="cardIng"></div>
+
+    <div class="panel">
+      <h2>Mercadería a ingresar <span id="ingCount" class="muted"></span></h2>
+      <div id="ingLineas"></div>
+    </div>
+
+    <div class="panel form">
+      <label>Proveedor <select id="ingProveedor"></select></label>
+      <div class="grid3">
+        <label>Fecha <input id="ingFecha" type="date"></label>
+        <label>Nº de comprobante (opcional) <input id="ingNro" type="text" autocomplete="off" placeholder="Remito o factura"></label>
+      </div>
+      <div class="row">
+        <button type="button" id="btnConfirmarIng" class="btn primary big">CONFIRMAR INGRESO</button>
+        <button type="button" id="btnLimpiarIng" class="btn">Limpiar</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Ingresos registrados</h2>
+      <div id="resumenIng"></div>
+      <div class="row">
+        <button type="button" class="btn primary" data-act="exportar-ing" data-p="1">Exportar pendientes</button>
+        <button type="button" class="btn" data-act="exportar-ing" data-p="0">Exportar todos</button>
+      </div>
+      <p class="nota">Genera un CSV (Entradas) para pasar al Excel con la macro de importación.</p>
+    </div>
+    <div id="listaIng"></div>
+  </section>
+
   <!-- ===================== DATOS ===================== -->
   <section id="v-datos" class="vista" hidden>
     <div class="panel">
@@ -151,7 +193,7 @@
       <h2>Respaldo y mantenimiento</h2>
       <div class="row wrap">
         <button type="button" id="btnRespaldo" class="btn">Crear respaldo (JSON)</button>
-        <button type="button" id="btnBorrarVentas" class="btn danger">Borrar ventas locales</button>
+        <button type="button" id="btnBorrarVentas" class="btn danger">Borrar ventas e ingresos locales</button>
         <button type="button" id="btnInstalar" class="btn primary" hidden>Instalar app en el dispositivo</button>
       </div>
     </div>
@@ -162,6 +204,7 @@
   <button type="button" data-act="tab" data-v="venta">Venta</button>
   <button type="button" data-act="tab" data-v="productos">Productos</button>
   <button type="button" data-act="tab" data-v="ventas">Ventas <i id="badgeVentas" hidden></i></button>
+  <button type="button" data-act="tab" data-v="ingreso">Ingreso</button>
   <button type="button" data-act="tab" data-v="datos">Datos</button>
 </nav>
 

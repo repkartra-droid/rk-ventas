@@ -63,6 +63,7 @@ const S = {
     lista: 'p', autoAgregar: false, siguienteRemito: 1, prefijoRemito: 'FV000-', bloqueoMin: 5, vendedorCambiaLista: true
   },
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
+  ingresos: [], proveedores: [], ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
   pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
@@ -84,8 +85,13 @@ function calcularVendidos() {
     if (v.anulada) continue;
     for (const it of v.items) S.vendidos.set(it.c, (S.vendidos.get(it.c) || 0) + it.q);
   }
+  S.ingresados.clear();
+  for (const g of S.ingresos) {
+    if (g.anulado) continue;
+    for (const it of g.items) S.ingresados.set(it.c, (S.ingresados.get(it.c) || 0) + it.q);
+  }
 }
-const disponible = c => { const p = S.porCodigo.get(c); return p ? redondeo(p.s - (S.vendidos.get(c) || 0)) : 0; };
+const disponible = c => { const p = S.porCodigo.get(c); return p ? redondeo(p.s + (S.ingresados.get(c) || 0) - (S.vendidos.get(c) || 0)) : 0; };
 const precioDe = (p, l) => (typeof p[l] === 'number' && p[l] > 0 ? p[l] : 0);
 const estadoStock = p => { const d = disponible(p.c); return d <= 0 ? 'bad' : (p.m > 0 && d <= p.m ? 'warn' : 'ok'); };
 const chipStock = p => `<span class="chip ${estadoStock(p)}">Stock ${cantidad(disponible(p.c))}</span>`;
@@ -128,15 +134,17 @@ const confirmar = (titulo, html, ok = 'Aceptar', cls = 'primary') =>
 
 /* ================= navegacion ================= */
 function mostrar(v) {
-  if (esVendedor() && v === 'datos') v = 'venta';
+  if (esVendedor() && (v === 'datos' || v === 'ingreso')) v = 'venta';
   S.vista = v;
   $$('.vista').forEach(s => { s.hidden = s.id !== 'v-' + v; });
   $$('.tabs button').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   if (v === 'productos') renderProductos();
   if (v === 'ventas') renderVentas();
   if (v === 'datos') renderDatos();
+  if (v === 'ingreso') renderIngreso();
   window.scrollTo(0, 0);
   if (v === 'venta' && matchMedia('(pointer:fine)').matches) $('#scan').focus();
+  if (v === 'ingreso' && matchMedia('(pointer:fine)').matches) $('#scanIng').focus();
 }
 
 /* ================= venta: busqueda y tarjeta ================= */
@@ -154,6 +162,7 @@ function buscar(texto) {
   if (S.cfg.autoAgregar) { agregar(p, 1); } else { renderCard(); }
 }
 function procesarEscaneo(valor) {
+  if (S.vista === 'ingreso') { $('#scanIng').value = ''; buscarIngreso(valor); return; }
   $('#scan').value = '';
   buscar(valor);
 }
@@ -339,6 +348,134 @@ async function anularVenta(id) {
   renderVentas(); renderBadge(); toast('Venta anulada');
 }
 
+/* ================= ingreso de mercaderia ================= */
+const hoyISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const fechaDeISO = s => { const [y, m, d] = String(s).split('-'); return `${d}/${m}/${y}`; };
+const nombreProveedor = id => { const p = S.proveedores.find(x => x.i === id); return p ? p.n : (id ? `Proveedor ${id}` : 'Sin proveedor'); };
+
+function buscarIngreso(texto) {
+  const t = String(texto || '').trim().replace(/^\*+|\*+$/g, '').toUpperCase();
+  if (!t) return;
+  const p = S.porBarras.get(t) || S.porCodigo.get(t);
+  if (!p) { S.ingCurrent = null; renderCardIng(); beep(false); toast(`No se encontró "${t}"`, 'bad'); return; }
+  beep(true);
+  S.ingCurrent = p; S.ingQty = 1;
+  renderCardIng();
+}
+
+function renderCardIng() {
+  const el = $('#cardIng'), p = S.ingCurrent;
+  if (!p) { el.innerHTML = '<div class="card nada">Escaneá el producto que llegó</div>'; return; }
+  el.innerHTML = `<div class="card">
+    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div></div>${chipStock(p)}</div>
+    <div class="row" style="margin-top:12px">
+      <div class="stepper"><button type="button" data-act="ing-card-q" data-d="-1" aria-label="Menos">&minus;</button>
+        <input type="number" id="ingCardQty" min="1" step="any" value="${S.ingQty}" aria-label="Cantidad recibida">
+        <button type="button" data-act="ing-card-q" data-d="1" aria-label="Más">+</button></div>
+      <button type="button" class="btn primary big" data-act="ing-agregar">Agregar al ingreso</button>
+    </div></div>`;
+}
+
+function agregarIngreso(p, q) {
+  q = Number(q) > 0 ? Number(q) : 1;
+  const ex = S.ingCart.find(x => x.c === p.c);
+  if (ex) ex.q = redondeo(ex.q + q); else S.ingCart.push({ c: p.c, d: p.d, q });
+  const sel = $('#ingProveedor');
+  if (!sel.value && p.v) sel.value = String(p.v);
+  S.ingCurrent = null; S.ingQty = 1;
+  toast(`Agregado: ${p.c}`, 'ok');
+  renderCardIng(); renderLineasIng();
+  if (matchMedia('(pointer:fine)').matches) $('#scanIng').focus();
+}
+
+function renderLineasIng() {
+  $('#ingCount').textContent = S.ingCart.length ? `(${S.ingCart.length})` : '';
+  const el = $('#ingLineas');
+  if (!S.ingCart.length) { el.innerHTML = '<p class="vacio">Todavía no agregaste productos.</p>'; return; }
+  el.innerHTML = S.ingCart.map((x, i) => `
+    <div class="line">
+      <div class="l-info"><b>${esc(x.d)}</b><small>${esc(x.c)} · stock ahora ${cantidad(disponible(x.c))}</small></div>
+      <div class="l-ctl">
+        <div class="stepper sm"><button type="button" data-act="ing-q" data-i="${i}" data-d="-1" aria-label="Menos">&minus;</button>
+          <input type="number" inputmode="decimal" min="0" step="any" value="${x.q}" data-f="iq" data-i="${i}" aria-label="Cantidad">
+          <button type="button" data-act="ing-q" data-i="${i}" data-d="1" aria-label="Más">+</button></div>
+      </div>
+      <button type="button" class="x" data-act="ing-del" data-i="${i}" aria-label="Quitar">&times;</button>
+    </div>`).join('');
+}
+
+function limpiarIngreso() {
+  S.ingCart = []; S.ingCurrent = null; S.ingQty = 1;
+  $('#ingNro').value = '';
+  renderCardIng(); renderLineasIng();
+}
+
+async function confirmarIngreso() {
+  if (!S.ingCart.length) return toast('Agregá productos al ingreso', 'bad');
+  if (S.ingCart.some(x => !(x.q > 0))) return toast('Hay productos con cantidad 0', 'bad');
+  const prov = Number($('#ingProveedor').value) || null;
+  const ing = {
+    id: uid(), fecha: $('#ingFecha').value || hoyISO(), proveedor: prov, nro: $('#ingNro').value.trim(),
+    items: S.ingCart.map(x => ({ c: x.c, d: x.d, q: x.q })), anulado: false, exportado: false, creado: new Date().toISOString()
+  };
+  S.ingresos.push(ing);
+  S.cfg.ultProveedor = prov;
+  calcularVendidos();
+  await guardar('ingresos', 'cfg');
+  limpiarIngreso();
+  beep(true);
+  toast(`Ingreso registrado: ${ing.items.length} producto${ing.items.length === 1 ? '' : 's'}`, 'ok');
+  renderIngreso(); renderEstado();
+}
+
+function renderIngreso() {
+  const sel = $('#ingProveedor');
+  const actual = sel.value || (S.cfg.ultProveedor ? String(S.cfg.ultProveedor) : '');
+  sel.innerHTML = '<option value="">(sin proveedor)</option>' +
+    [...S.proveedores].sort((a, b) => a.n.localeCompare(b.n)).map(p => `<option value="${p.i}">${esc(p.n)}</option>`).join('');
+  sel.value = actual;
+  if (!$('#ingFecha').value) $('#ingFecha').value = hoyISO();
+  renderCardIng(); renderLineasIng(); renderHistorialIng();
+}
+
+function renderHistorialIng() {
+  const act = S.ingresos.filter(g => !g.anulado), pend = act.filter(g => !g.exportado);
+  const post = S.ingresos.filter(g => g.anulado && g.anuladoPost);
+  $('#resumenIng').innerHTML = `
+    <div class="kv"><span>Ingresos guardados en este dispositivo</span><b>${act.length}</b></div>
+    <div class="kv"><span>Pendientes de exportar</span><b>${pend.length}</b></div>` + (post.length
+    ? `<div class="kv"><span>Anulados que ya estaban en el Excel (anularlos allá)</span><b>${post.map(g => fechaDeISO(g.fecha) + (g.nro ? ' ' + esc(g.nro) : '')).join(', ')}</b></div>` : '');
+  const el = $('#listaIng');
+  if (!S.ingresos.length) { el.innerHTML = '<p class="vacio">Todavía no hay ingresos.</p>'; return; }
+  el.innerHTML = [...S.ingresos].reverse().map(g => `
+    <details class="venta ${g.anulado ? 'anulada' : ''}">
+      <summary><div><b>${fechaDeISO(g.fecha)}</b> · ${esc(nombreProveedor(g.proveedor))}${g.nro ? ' · ' + esc(g.nro) : ''}<br>
+        <small class="muted">${g.items.length} producto${g.items.length === 1 ? '' : 's'}${g.anulado ? ' · ANULADO' + (g.anuladoPost ? ' (ya estaba exportado: anularlo también en el Excel)' : '') : (g.exportado ? ' · exportado' : '')}</small></div>
+        <div class="s-der">${g.anulado ? '' : `<button type="button" class="btn-mini" data-act="ing-anular" data-id="${esc(g.id)}">Anular</button>`}</div></summary>
+      ${g.items.map(i => `<div class="lin"><span>${cantidad(i.q)} × ${esc(i.c)} <small class="muted">${esc(i.d)}</small></span></div>`).join('')}
+    </details>`).join('');
+}
+
+async function anularIngreso(id) {
+  const g = S.ingresos.find(x => x.id === id); if (!g || g.anulado || esVendedor()) return;
+  const aviso = g.exportado
+    ? '<p><b>Este ingreso ya se exportó al Excel.</b> Acá se corrige el stock, pero tenés que anularlo también en el Excel.</p>' : '';
+  if (!await confirmar('Anular ingreso', `<p>Se anula el ingreso del ${fechaDeISO(g.fecha)} y se descuenta del stock lo que había sumado.</p>${aviso}`, 'Anular', 'danger')) return;
+  g.anulado = true; g.anuladoFecha = new Date().toISOString(); g.anuladoPost = !!g.exportado;
+  calcularVendidos(); await guardar('ingresos');
+  renderHistorialIng(); renderEstado(); toast('Ingreso anulado');
+}
+
+async function exportarIngresos(soloPend) {
+  const gs = S.ingresos.filter(g => !g.anulado && (!soloPend || !g.exportado));
+  if (!gs.length) return toast('No hay ingresos para exportar', 'bad');
+  if (!soloPend && !await confirmar('Exportar todos los ingresos', '<p>Si alguno ya lo cargaste en el Excel, se va a duplicar. Usá esta opción solo si perdiste el archivo anterior.</p>', 'Exportar')) return;
+  const filas = [];
+  for (const g of gs) for (const it of g.items) filas.push([g.nro, g.proveedor || '', fechaDeISO(g.fecha), it.c, dec(it.q)]);
+  const ok = await entregar([{ nombre: `entradas_${sello()}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Proveedor', 'Fecha', 'Codigo Producto', 'Cantidad'], filas) }]);
+  if (ok) { gs.forEach(g => { g.exportado = true; }); await guardar('ingresos'); renderHistorialIng(); toast(`${gs.length} ingreso${gs.length === 1 ? '' : 's'} exportado${gs.length === 1 ? '' : 's'}`, 'ok'); }
+}
+
 /* ================= exportar ================= */
 const celda = v => { v = String(v ?? ''); return /[;"\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
 const csv = (cab, filas) => '﻿' + [cab, ...filas].map(f => f.map(celda).join(';')).join('\r\n') + '\r\n';
@@ -377,7 +514,7 @@ async function exportar(soloPendientes) {
 }
 
 async function respaldo() {
-  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, productos: S.productos, clientes: S.clientes, meta: S.meta };
+  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
   const lim = obj.productos.map(({ _q, ...p }) => p);
   obj.productos = lim;
   if (await entregar([{ nombre: `respaldo_rk_${sello()}.json`, tipo: 'application/json', texto: JSON.stringify(obj) }])) toast('Respaldo creado', 'ok');
@@ -388,17 +525,18 @@ async function importar(obj) {
   if (obj && obj.tipo === 'respaldo') {
     if (!await confirmar('Restaurar respaldo', '<p>Se reemplazan todos los datos y ventas de este dispositivo por los del respaldo.</p>', 'Restaurar', 'danger')) return;
     S.productos = obj.productos || []; S.clientes = obj.clientes || []; S.ventas = obj.ventas || []; S.meta = obj.meta || null;
+    S.ingresos = obj.ingresos || []; S.proveedores = obj.proveedores || [];
     Object.assign(S.cfg, obj.cfg || {});
   } else if (obj && Array.isArray(obj.productos) && obj.productos.length) {
     let mantener = false;
-    const locales = S.ventas.filter(v => !v.anulada).length;
+    const locales = S.ventas.filter(v => !v.anulada).length + S.ingresos.filter(g => !g.anulado).length;
     if (locales) {
       const r = await modal({
-        titulo: 'Ventas locales', botones: [
-          { t: 'Cancelar', v: 'x' }, { t: 'Mantenerlas', v: 'mantener' }, { t: 'Borrarlas', v: 'borrar', cls: 'primary' }],
-        html: `<p>Hay <b>${locales}</b> ventas guardadas en este dispositivo.</p>
-          <p><b>Borrarlas</b> si ya están cargadas en el Excel (los datos nuevos ya las incluyen).<br>
-          <b>Mantenerlas</b> si todavía no las pasaste: se seguirán descontando del stock.</p>`
+        titulo: 'Ventas e ingresos locales', botones: [
+          { t: 'Cancelar', v: 'x' }, { t: 'Mantenerlos', v: 'mantener' }, { t: 'Borrarlos', v: 'borrar', cls: 'primary' }],
+        html: `<p>Hay <b>${locales}</b> ventas o ingresos de mercadería guardados en este dispositivo.</p>
+          <p><b>Borrarlos</b> si ya están cargados en el Excel (los datos nuevos ya los incluyen).<br>
+          <b>Mantenerlos</b> si todavía no los pasaste: se seguirán sumando y descontando del stock.</p>`
       });
       if (!r || r === 'x') return;
       mantener = r === 'mantener';
@@ -409,13 +547,14 @@ async function importar(obj) {
     if (obj.prefijoRemito) S.cfg.prefijoRemito = obj.prefijoRemito;
     const sig = Number(obj.siguienteRemito) || 1;
     S.cfg.siguienteRemito = mantener ? Math.max(sig, S.cfg.siguienteRemito) : sig;
-    if (!mantener) S.ventas = [];
+    if (Array.isArray(obj.proveedores)) S.proveedores = obj.proveedores;
+    if (!mantener) { S.ventas = []; S.ingresos = []; }
   } else {
     return toast('El archivo no tiene el formato esperado', 'bad');
   }
   indexar(); calcularVendidos();
-  S.cart = []; S.current = null;
-  await guardar('productos', 'clientes', 'ventas', 'meta', 'cfg');
+  S.cart = []; S.current = null; S.ingCart = []; S.ingCurrent = null;
+  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'proveedores', 'meta', 'cfg');
   poblarFormulario(); renderTodo();
   toast(`Datos cargados: ${S.productos.length} productos`, 'ok');
 }
@@ -457,6 +596,7 @@ function renderTodo() {
   renderEstado(); renderBadge(); renderListaSel(); renderCard(); renderCart(); renderSeguridad();
   if (S.vista === 'productos') renderProductos();
   if (S.vista === 'ventas') renderVentas();
+  if (S.vista === 'ingreso') renderIngreso();
   if (S.vista === 'datos') renderDatos();
 }
 
@@ -617,7 +757,7 @@ async function bloquear() {
 }
 function aplicarModo() {
   document.body.classList.toggle('modo-vendedor', esVendedor());
-  if (esVendedor() && S.vista === 'datos') mostrar('venta');
+  if (esVendedor() && (S.vista === 'datos' || S.vista === 'ingreso')) mostrar('venta');
   renderTodo();
 }
 function revisarInactividad() {
@@ -724,6 +864,13 @@ function bind() {
   $('#btnPinCambiar').addEventListener('click', cambiarPin);
   $('#btnPinQuitar').addEventListener('click', quitarPin);
   $('#btnBloquear').addEventListener('click', bloquear);
+  $('#scanIngForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#scanIng').value; $('#scanIng').value = ''; buscarIngreso(v); });
+  $('#btnCamIng').addEventListener('click', abrirCamara);
+  $('#btnConfirmarIng').addEventListener('click', confirmarIngreso);
+  $('#btnLimpiarIng').addEventListener('click', async () => {
+    if (S.ingCart.length && !await confirmar('Limpiar ingreso', '<p>Se descartan los productos del ingreso actual.</p>', 'Limpiar', 'danger')) return;
+    limpiarIngreso();
+  });
   $('#btnPinVActivar').addEventListener('click', activarPinVendedor);
   $('#btnPinVCambiar').addEventListener('click', activarPinVendedor);
   $('#btnPinVQuitar').addEventListener('click', quitarPinVendedor);
@@ -764,9 +911,9 @@ function bind() {
   });
   $('#btnRespaldo').addEventListener('click', respaldo);
   $('#btnBorrarVentas').addEventListener('click', async () => {
-    if (!S.ventas.length) return toast('No hay ventas locales');
-    if (!await confirmar('Borrar ventas locales', `<p>Se borran <b>${S.ventas.length}</b> ventas de este dispositivo. El stock vuelve al de los datos importados. No se puede deshacer.</p>`, 'Borrar', 'danger')) return;
-    S.ventas = []; calcularVendidos(); await guardar('ventas'); renderTodo(); toast('Ventas locales borradas');
+    if (!S.ventas.length && !S.ingresos.length) return toast('No hay ventas ni ingresos locales');
+    if (!await confirmar('Borrar ventas e ingresos locales', `<p>Se borran <b>${S.ventas.length}</b> ventas y <b>${S.ingresos.length}</b> ingresos de mercadería de este dispositivo. El stock vuelve al de los datos importados. No se puede deshacer.</p>`, 'Borrar', 'danger')) return;
+    S.ventas = []; S.ingresos = []; calcularVendidos(); await guardar('ventas', 'ingresos'); renderTodo(); toast('Ventas e ingresos locales borrados');
   });
   $('#btnInstalar').addEventListener('click', async () => {
     if (!S.instalar) return;
@@ -791,10 +938,26 @@ function bind() {
     else if (a === 'prod') detalleProducto(b.dataset.c);
     else if (a === 'anular') anularVenta(b.dataset.id);
     else if (a === 'exportar') exportar(b.dataset.p === '1');
+    else if (a === 'ing-card-q') { S.ingQty = Math.max(1, redondeo((Number($('#ingCardQty').value) || 1) + Number(b.dataset.d))); $('#ingCardQty').value = S.ingQty; }
+    else if (a === 'ing-agregar') { if (S.ingCurrent) agregarIngreso(S.ingCurrent, Number($('#ingCardQty').value) || 1); }
+    else if (a === 'ing-q') {
+      const x = S.ingCart[i]; if (!x) return;
+      x.q = redondeo(x.q + Number(b.dataset.d));
+      if (x.q <= 0) S.ingCart.splice(i, 1);
+      renderLineasIng();
+    }
+    else if (a === 'ing-del') { S.ingCart.splice(i, 1); renderLineasIng(); }
+    else if (a === 'ing-anular') anularIngreso(b.dataset.id);
+    else if (a === 'exportar-ing') exportarIngresos(b.dataset.p === '1');
   });
 
   document.addEventListener('input', e => {
     const t = e.target; if (!t.dataset || !t.dataset.f) return;
+    if (t.dataset.f === 'iq') {
+      const g = S.ingCart[+t.dataset.i], n = parseFloat(String(t.value).replace(',', '.'));
+      if (g) g.q = isNaN(n) || n < 0 ? 0 : n;
+      return;
+    }
     const x = S.cart[+t.dataset.i]; if (!x) return;
     const v = parseFloat(String(t.value).replace(',', '.'));
     if (t.dataset.f === 'q') x.q = isNaN(v) || v < 0 ? 0 : v;
@@ -811,8 +974,10 @@ function bind() {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores'].map(k => DB.get(k)));
+  if (ingresos) S.ingresos = ingresos;
+  if (proveedores) S.proveedores = proveedores;
   if (productos) S.productos = productos;
   if (clientes) S.clientes = clientes;
   if (ventas) S.ventas = ventas;

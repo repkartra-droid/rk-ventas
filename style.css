@@ -43,7 +43,7 @@ main { max-width: 720px; margin: 0 auto; padding: 12px; }
 
 /* formularios y botones */
 input, select, button { font: inherit; color: inherit; }
-input[type=text], input[type=search], input[type=number], select {
+input[type=text], input[type=search], input[type=number], input[type=date], select {
   width: 100%; min-height: 46px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--bg); outline: none;
 }
@@ -130,10 +130,10 @@ details.venta .acc { padding: 8px 0 6px; }
 
 /* navegación */
 .tabs {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(4, 1fr);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, 1fr);
   background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom);
 }
-.tabs button { min-height: 58px; border: 0; background: transparent; font-weight: 600; color: var(--muted); cursor: pointer; position: relative; }
+.tabs button { min-height: 58px; border: 0; background: transparent; font-weight: 600; font-size: .84rem; padding: 0 2px; color: var(--muted); cursor: pointer; position: relative; }
 .tabs button[aria-current=page] { color: var(--acc); box-shadow: inset 0 3px 0 var(--acc); }
 .tabs i { font-style: normal; background: var(--acc); color: #fff; border-radius: 999px; font-size: .7rem; padding: 1px 7px; margin-left: 4px; }
 
@@ -145,7 +145,7 @@ details.venta .acc { padding: 8px 0 6px; }
 /* modo vendedor */
 body.modo-vendedor .solo-admin { display: none !important; }
 body.modo-vendedor .tabs { grid-template-columns: repeat(3, 1fr); }
-body.modo-vendedor .tabs [data-v=datos] { display: none; }
+body.modo-vendedor .tabs [data-v=datos], body.modo-vendedor .tabs [data-v=ingreso] { display: none; }
 .precios.uno { grid-template-columns: 1fr; }
 .precio-unico { border: 2px solid var(--acc); background: rgba(234,88,12,.12); border-radius: 10px; padding: 10px; text-align: center; }
 .precio-unico small { display: block; color: var(--muted); font-size: .8rem; }
