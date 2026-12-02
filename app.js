@@ -354,6 +354,7 @@ const fechaDeISO = s => { const [y, m, d] = String(s).split('-'); return `${d}/$
 const nombreProveedor = id => { const p = S.proveedores.find(x => x.i === id); return p ? p.n : (id ? `Proveedor ${id}` : 'Sin proveedor'); };
 
 function buscarIngreso(texto) {
+  if (esVendedor()) return;
   const t = String(texto || '').trim().replace(/^\*+|\*+$/g, '').toUpperCase();
   if (!t) return;
   const p = S.porBarras.get(t) || S.porCodigo.get(t);
@@ -377,6 +378,7 @@ function renderCardIng() {
 }
 
 function agregarIngreso(p, q) {
+  if (esVendedor()) return;
   q = Number(q) > 0 ? Number(q) : 1;
   const ex = S.ingCart.find(x => x.c === p.c);
   if (ex) ex.q = redondeo(ex.q + q); else S.ingCart.push({ c: p.c, d: p.d, q });
@@ -411,6 +413,7 @@ function limpiarIngreso() {
 }
 
 async function confirmarIngreso() {
+  if (esVendedor()) return;
   if (!S.ingCart.length) return toast('Agregá productos al ingreso', 'bad');
   if (S.ingCart.some(x => !(x.q > 0))) return toast('Hay productos con cantidad 0', 'bad');
   const prov = Number($('#ingProveedor').value) || null;
@@ -467,6 +470,7 @@ async function anularIngreso(id) {
 }
 
 async function exportarIngresos(soloPend) {
+  if (esVendedor()) return;
   const gs = S.ingresos.filter(g => !g.anulado && (!soloPend || !g.exportado));
   if (!gs.length) return toast('No hay ingresos para exportar', 'bad');
   if (!soloPend && !await confirmar('Exportar todos los ingresos', '<p>Si alguno ya lo cargaste en el Excel, se va a duplicar. Usá esta opción solo si perdiste el archivo anterior.</p>', 'Exportar')) return;
