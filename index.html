@@ -33,12 +33,14 @@
 
     <form id="scanForm" class="scan" autocomplete="off">
       <input id="scan" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
-             enterkeyhint="search" placeholder="Escaneá o escribí el código..." aria-label="Código de barras o código interno">
+             enterkeyhint="search" placeholder="Escaneá, o escribí código o nombre..." aria-label="Código de barras, código interno o nombre del producto">
       <button type="button" id="btnCam" class="icon-btn" aria-label="Escanear con la cámara">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
       </button>
       <button type="submit" class="btn primary">Buscar</button>
     </form>
+
+    <div id="sug" class="sug" hidden></div>
 
     <div id="card"></div>
 
@@ -98,12 +100,14 @@
   <section id="v-ingreso" class="vista" hidden>
     <form id="scanIngForm" class="scan" autocomplete="off">
       <input id="scanIng" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
-             enterkeyhint="search" placeholder="Escaneá o escribí el producto que llegó..." aria-label="Código del producto recibido">
+             enterkeyhint="search" placeholder="Escaneá, o escribí código o nombre..." aria-label="Código o nombre del producto recibido">
       <button type="button" id="btnCamIng" class="icon-btn" aria-label="Escanear con la cámara">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
       </button>
       <button type="submit" class="btn primary">Buscar</button>
     </form>
+
+    <div id="sugIng" class="sug" hidden></div>
 
     <div id="cardIng"></div>
 

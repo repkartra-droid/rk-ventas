@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '12';
+const VERSION_APP = '13';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -136,6 +136,7 @@ const confirmar = (titulo, html, ok = 'Aceptar', cls = 'primary') =>
 
 /* ================= navegacion ================= */
 function mostrar(v) {
+  ocultarSug();
   if (esVendedor() && (v === 'datos' || v === 'ingreso')) v = 'venta';
   S.vista = v;
   $$('.vista').forEach(s => { s.hidden = s.id !== 'v-' + v; });
@@ -150,6 +151,71 @@ function mostrar(v) {
 }
 
 /* ================= venta: busqueda y tarjeta ================= */
+/* ================= busqueda por nombre (sugerencias) ================= */
+const codigoExacto = texto => {
+  const t = String(texto || '').trim().replace(/^\*+|\*+$/g, '').toUpperCase();
+  return !!(t && (S.porBarras.has(t) || S.porCodigo.has(t)));
+};
+// Productos cuyo codigo o nombre contiene lo escrito (todas las palabras, sin importar mayusculas ni acentos).
+// Si no hay ninguno con todas las palabras, se ofrecen los que tienen alguna.
+function sugerir(texto) {
+  const t = norm(texto).trim();
+  if (t.length < 2) return { lista: [], total: 0, parcial: false };
+  const toks = t.split(/\s+/).filter(Boolean);
+  const todos = [], algunos = [];
+  for (const p of S.productos) {
+    let n = 0;
+    for (const k of toks) if (p._q.includes(k)) n++;
+    if (n === toks.length) {
+      const c = norm(p.c), d = norm(p.d);
+      todos.push({ p, r: c === t ? 0 : c.startsWith(t) ? 1 : d.startsWith(t) ? 2 : c.includes(t) ? 3 : 4 });
+    } else if (n > 0 && toks.length > 1) algunos.push({ p, n });
+  }
+  if (todos.length) {
+    todos.sort((a, b) => a.r - b.r || a.p.d.localeCompare(b.p.d));
+    return { lista: todos.slice(0, 12).map(x => x.p), total: todos.length, parcial: false };
+  }
+  algunos.sort((a, b) => b.n - a.n || a.p.d.localeCompare(b.p.d));
+  return { lista: algunos.slice(0, 10).map(x => x.p), total: algunos.length, parcial: true };
+}
+const ocultarSug = () => { for (const id of ['#sug', '#sugIng']) { const b = $(id); b.hidden = true; b.innerHTML = ''; } };
+function mostrarSug(donde) {
+  const input = donde === 'ingreso' ? $('#scanIng') : $('#scan');
+  const box = donde === 'ingreso' ? $('#sugIng') : $('#sug');
+  const txt = input.value;
+  if (txt.trim().length < 2 || codigoExacto(txt)) { box.hidden = true; box.innerHTML = ''; return; }
+  const r = sugerir(txt);
+  if (!r.lista.length) { box.innerHTML = '<p class="nota" style="padding:8px 4px">Sin coincidencias. Probá con otra palabra.</p>'; box.hidden = false; return; }
+  box.innerHTML = (r.parcial ? '<p class="nota" style="padding:4px">No hay productos con todas las palabras; estos coinciden con alguna.</p>' : '')
+    + r.lista.map(p => {
+      const v = precioDe(p, S.cfg.lista);
+      const der = donde === 'ingreso' ? chipStock(p) : `${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small>`;
+      return `<div class="item" data-act="sug" data-d="${donde}" data-c="${esc(p.c)}"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div><div class="r">${der}</div></div>`;
+    }).join('')
+    + (r.total > r.lista.length ? `<p class="nota" style="padding:4px">Mostrando ${r.lista.length} de ${r.total}. Seguí escribiendo para afinar.</p>` : '');
+  box.hidden = false;
+}
+let tSug;
+const programarSug = donde => { clearTimeout(tSug); tSug = setTimeout(() => mostrarSug(donde), 150); };
+function elegirSugerido(donde, codigo) {
+  clearTimeout(tSug); ocultarSug();
+  if (donde === 'ingreso') { $('#scanIng').value = ''; buscarIngreso(codigo); }
+  else { $('#scan').value = ''; buscar(codigo); }
+}
+// Enter: si es un codigo exacto lo busca; si no, elige el unico resultado o pide que elijas de la lista.
+function enviarBusqueda(donde) {
+  const input = donde === 'ingreso' ? $('#scanIng') : $('#scan');
+  const v = input.value;
+  clearTimeout(tSug);
+  if (!codigoExacto(v) && v.trim().length >= 2) {
+    const r = sugerir(v);
+    if (r.lista.length === 1) { elegirSugerido(donde, r.lista[0].c); return; }
+    if (r.lista.length > 1) { mostrarSug(donde); toast('Elegí un producto de la lista'); return; }
+  }
+  input.value = ''; ocultarSug();
+  if (donde === 'ingreso') buscarIngreso(v); else buscar(v);
+}
+
 function buscar(texto) {
   const t = String(texto || '').trim().replace(/^\*+|\*+$/g, '').toUpperCase();
   if (!t) return;
@@ -946,7 +1012,9 @@ function bind() {
   $('#btnPinCambiar').addEventListener('click', cambiarPin);
   $('#btnPinQuitar').addEventListener('click', quitarPin);
   $('#btnBloquear').addEventListener('click', bloquear);
-  $('#scanIngForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#scanIng').value; $('#scanIng').value = ''; buscarIngreso(v); });
+  $('#scanIngForm').addEventListener('submit', e => { e.preventDefault(); enviarBusqueda('ingreso'); });
+  $('#scanIng').addEventListener('input', () => programarSug('ingreso'));
+  $('#scan').addEventListener('input', () => programarSug('venta'));
   $('#btnCamIng').addEventListener('click', abrirCamara);
   $('#btnConfirmarIng').addEventListener('click', confirmarIngreso);
   $('#btnLimpiarIng').addEventListener('click', async () => {
@@ -966,7 +1034,7 @@ function bind() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) revisarInactividad(); });
   setInterval(revisarInactividad, 10000);
 
-  $('#scanForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#scan').value; $('#scan').value = ''; buscar(v); });
+  $('#scanForm').addEventListener('submit', e => { e.preventDefault(); enviarBusqueda('venta'); });
   $('#btnCam').addEventListener('click', abrirCamara);
   $('#btnCamCerrar').addEventListener('click', cerrarCamara);
   $('#btnConfirmar').addEventListener('click', confirmarVenta);
@@ -1021,6 +1089,7 @@ function bind() {
     else if (a === 'anular') anularVenta(b.dataset.id);
     else if (a === 'exportar') exportar(b.dataset.p === '1');
     else if (a === 'exportar-bajas') exportarBajas();
+    else if (a === 'sug') elegirSugerido(b.dataset.d, b.dataset.c);
     else if (a === 'ing-card-q') { S.ingQty = Math.max(1, redondeo((Number($('#ingCardQty').value) || 1) + Number(b.dataset.d))); $('#ingCardQty').value = S.ingQty; }
     else if (a === 'ing-agregar') { if (S.ingCurrent) agregarIngreso(S.ingCurrent, Number($('#ingCardQty').value) || 1); }
     else if (a === 'ing-q') {

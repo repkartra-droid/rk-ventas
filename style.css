@@ -139,6 +139,10 @@ details.venta .acc { padding: 8px 0 6px; }
 .tabs button[aria-current=page] { color: var(--acc); box-shadow: inset 0 3px 0 var(--acc); }
 .tabs i { font-style: normal; background: var(--acc); color: #fff; border-radius: 999px; font-size: .7rem; padding: 1px 7px; margin-left: 4px; }
 
+/* sugerencias de busqueda por nombre */
+.sug { max-height: 55vh; overflow-y: auto; margin: -4px 0 12px; padding: 6px; background: var(--panel); border: 1px solid var(--acc); border-radius: 12px; }
+.sug .item:last-of-type { margin-bottom: 4px; }
+
 /* anular venta */
 .s-der { display: grid; gap: 6px; justify-items: end; align-content: start; }
 .btn-mini { min-height: 34px; padding: 2px 12px; border-radius: 8px; border: 1px solid var(--bad); background: transparent; color: var(--bad); font-weight: 600; cursor: pointer; }
