@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '14';
+const VERSION_APP = '15';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -174,10 +174,10 @@ function sugerir(texto) {
   }
   if (todos.length) {
     todos.sort((a, b) => a.r - b.r || a.p.d.localeCompare(b.p.d));
-    return { lista: todos.slice(0, 12).map(x => x.p), total: todos.length, parcial: false };
+    return { lista: todos.slice(0, 50).map(x => x.p), total: todos.length, parcial: false };
   }
   algunos.sort((a, b) => b.n - a.n || a.p.d.localeCompare(b.p.d));
-  return { lista: algunos.slice(0, 10).map(x => x.p), total: algunos.length, parcial: true };
+  return { lista: algunos.slice(0, 30).map(x => x.p), total: algunos.length, parcial: true };
 }
 const ocultarSug = () => { for (const id of ['#sug', '#sugIng']) { const b = $(id); b.hidden = true; b.innerHTML = ''; } };
 function mostrarSug(donde) {

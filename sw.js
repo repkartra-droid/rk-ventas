@@ -1,4 +1,4 @@
-const CACHE = 'rk-ventas-v14';
+const CACHE = 'rk-ventas-v15';
 const ARCHIVOS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
