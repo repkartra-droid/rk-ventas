@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '13';
+const VERSION_APP = '14';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -64,7 +64,7 @@ const S = {
     lista: 'p', autoAgregar: false, siguienteRemito: 1, prefijoRemito: 'FV000-', bloqueoMin: 5, vendedorCambiaLista: true
   },
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
-  ingresos: [], bajas: [], proveedores: [], ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
+  ingresos: [], bajas: [], proveedores: [], imagenes: {}, ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
   pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
@@ -95,7 +95,8 @@ function calcularVendidos() {
 const disponible = c => { const p = S.porCodigo.get(c); return p ? redondeo(p.s + (S.ingresados.get(c) || 0) - (S.vendidos.get(c) || 0)) : 0; };
 const precioDe = (p, l) => (typeof p[l] === 'number' && p[l] > 0 ? p[l] : 0);
 const estadoStock = p => { const d = disponible(p.c); return d <= 0 ? 'bad' : (p.m > 0 && d <= p.m ? 'warn' : 'ok'); };
-const ubicacion = p => (p && p.u ? `<div class="ubic">Ubicación: <b>${esc(p.u)}</b></div>` : '');
+const imgProd = (p, clase) => { const u = S.imagenes[p.c]; return u ? `<img class="${clase}" src="${u}" alt="" loading="lazy">` : ''; };
+const ubicacion = p =>(p && p.u ? `<div class="ubic">Ubicación: <b>${esc(p.u)}</b></div>` : '');
 const chipStock = p =>`<span class="chip ${estadoStock(p)}">Stock ${cantidad(disponible(p.c))}</span>`;
 const totalCarrito = () => redondeo(S.cart.reduce((a, x) => a + x.q * x.pu, 0));
 
@@ -190,7 +191,7 @@ function mostrarSug(donde) {
     + r.lista.map(p => {
       const v = precioDe(p, S.cfg.lista);
       const der = donde === 'ingreso' ? chipStock(p) : `${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small>`;
-      return `<div class="item" data-act="sug" data-d="${donde}" data-c="${esc(p.c)}"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div><div class="r">${der}</div></div>`;
+      return `<div class="item" data-act="sug" data-d="${donde}" data-c="${esc(p.c)}">${imgProd(p, 'thumb')}<div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div><div class="r">${der}</div></div>`;
     }).join('')
     + (r.total > r.lista.length ? `<p class="nota" style="padding:4px">Mostrando ${r.lista.length} de ${r.total}. Seguí escribiendo para afinar.</p>` : '');
   box.hidden = false;
@@ -251,7 +252,7 @@ function renderCard() {
     }).join('');
   }
   el.innerHTML = `<div class="card">
-    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div>${ubicacion(p)}</div>${chipStock(p)}</div>
+    <div class="card-h">${imgProd(p, 'thumb-lg')}<div class="card-t"><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div>${ubicacion(p)}</div>${chipStock(p)}</div>
     <div class="precios ${vend ? 'uno' : ''}">${precios}</div>
     <div class="row">
       <div class="stepper"><button type="button" data-act="card-q" data-d="-1" aria-label="Menos">&minus;</button>
@@ -363,7 +364,7 @@ function renderProductos() {
   const MAX = 80;
   el.innerHTML = res.slice(0, MAX).map(p => {
     const v = precioDe(p, esVendedor() ? S.cfg.lista : 'p');
-    return `<div class="item" data-act="prod" data-c="${esc(p.c)}"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div>
+    return `<div class="item" data-act="prod" data-c="${esc(p.c)}">${imgProd(p, 'thumb')}<div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div>
       <div class="r">${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small></div></div>`;
   }).join('') + (res.length > MAX ? `<p class="vacio">Mostrando ${MAX} de ${res.length}. Afiná la búsqueda.</p>` : '')
     + (!res.length ? '<p class="vacio">Sin resultados.</p>' : '');
@@ -373,7 +374,7 @@ async function detalleProducto(c) {
   const p = S.porCodigo.get(c); if (!p) return;
   const listas = esVendedor() ? LISTAS.filter(l => l.k === S.cfg.lista) : LISTAS;
   const filas = listas.map(l => `<div class="kv"><span>${l.n}</span><b>${precioDe(p, l.k) ? fm(precioDe(p, l.k)) : 'Sin precio'}</b></div>`).join('');
-  const html = `<p class="muted">${esc(p.d)}</p>
+  const html = `${imgProd(p, 'thumb-xl')}<p class="muted">${esc(p.d)}</p>
     <div class="kv"><span>Código</span><b>${esc(p.c)}</b></div>
     <div class="kv"><span>Código de barras</span><b>${esc(p.b || '-')}</b></div>
     <div class="kv"><span>Ubicación</span><b>${esc(p.u || '-')}</b></div>
@@ -446,7 +447,7 @@ function renderCardIng() {
   const el = $('#cardIng'), p = S.ingCurrent;
   if (!p) { el.innerHTML = '<div class="card nada">Escaneá el producto que llegó</div>'; return; }
   el.innerHTML = `<div class="card">
-    <div class="card-h"><div><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div>${ubicacion(p)}</div>${chipStock(p)}</div>
+    <div class="card-h">${imgProd(p, 'thumb-lg')}<div class="card-t"><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div>${ubicacion(p)}</div>${chipStock(p)}</div>
     <div class="row" style="margin-top:12px">
       <div class="stepper"><button type="button" data-act="ing-card-q" data-d="-1" aria-label="Menos">&minus;</button>
         <input type="number" id="ingCardQty" min="1" step="any" value="${S.ingQty}" aria-label="Cantidad recibida">
@@ -666,6 +667,12 @@ async function respaldo() {
 
 /* ================= importar datos ================= */
 async function importar(obj) {
+  if (obj && obj.tipo === 'imagenes' && obj.imagenes && typeof obj.imagenes === 'object') {
+    S.imagenes = obj.imagenes;
+    await DB.set('imagenes', S.imagenes);
+    renderTodo();
+    return toast(`Imágenes cargadas: ${Object.keys(S.imagenes).length}`, 'ok');
+  }
   if (obj && obj.tipo === 'respaldo') {
     if (!await confirmar('Restaurar respaldo', '<p>Se reemplazan todos los datos y ventas de este dispositivo por los del respaldo.</p>', 'Restaurar', 'danger')) return;
     S.productos = obj.productos || []; S.clientes = obj.clientes || []; S.ventas = obj.ventas || []; S.meta = obj.meta || null;
@@ -712,6 +719,7 @@ function renderDatos() {
     <div class="kv"><span>Versión de la app</span><b>${VERSION_APP}</b></div>
     <div class="kv"><span>Productos</span><b>${S.productos.length}</b></div>
     <div class="kv"><span>Productos con ubicación</span><b>${S.productos.filter(p => p.u).length}</b></div>
+    <div class="kv"><span>Productos con imagen</span><b>${S.productos.filter(p => S.imagenes[p.c]).length}</b></div>
     <div class="kv"><span>Clientes</span><b>${S.clientes.length}</b></div>
     <div class="kv"><span>Datos generados</span><b>${m && m.generado ? esc(m.generado) : '-'}</b></div>
     <div class="kv"><span>Importados</span><b>${m && m.importado ? fechaHora(m.importado) : '-'}</b></div>
@@ -1126,8 +1134,9 @@ function bind() {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes'].map(k => DB.get(k)));
+  if (imagenes) S.imagenes = imagenes;
   if (ingresos) S.ingresos = ingresos;
   if (bajas) S.bajas = bajas;
   if (proveedores) S.proveedores = proveedores;
