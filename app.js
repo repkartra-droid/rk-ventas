@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '15';
+const VERSION_APP = '17';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -99,7 +99,6 @@ const imgProd = (p, clase) => { const u = S.imagenes[p.c]; return u ? `<img clas
 const ubicacion = p =>(p && p.u ? `<div class="ubic">Ubicación: <b>${esc(p.u)}</b></div>` : '');
 const chipStock = p =>`<span class="chip ${estadoStock(p)}">Stock ${cantidad(disponible(p.c))}</span>`;
 const totalCarrito = () => redondeo(S.cart.reduce((a, x) => a + x.q * x.pu, 0));
-
 /* ================= avisos, sonido, dialogos ================= */
 let toastT;
 function toast(msg, tipo = '') {
@@ -352,6 +351,141 @@ async function confirmarVenta() {
   beep(true);
   toast(`Venta ${venta.nro} confirmada · ${fm(venta.total)}`, 'ok');
   renderEstado(); renderBadge();
+  if (S.cfg.ticketAuto !== false) verTicket(venta);
+}
+
+/* ================= ticket / comprobante de la venta ================= */
+const NEGOCIO = { nombre: 'REP KART', sub: 'Repuestos y accesorios para karting' };
+
+function ticketHTML(v) {
+  const lineas = v.items.map(i => `<div class="t-it"><div>${esc(i.d)}</div>
+      <div class="t-f"><span>${cantidad(i.q)} x ${fm(i.pu)}</span><b>${fm(i.q * i.pu)}</b></div><small>${esc(i.c)}</small></div>`).join('');
+  const unid = v.items.reduce((a, i) => a + i.q, 0);
+  return `<div class="ticket" id="ticket">
+    <img class="t-logo" src="logo.jpg" alt="Rep Kart">
+    <div class="t-c"><b>${NEGOCIO.nombre}</b><br>${NEGOCIO.sub}</div>
+    <div class="t-sep"></div>
+    <div class="t-c"><b>REMITO ${esc(v.nro)}</b></div>
+    <div class="t-kv"><span>Fecha</span><span>${fechaHora(v.fecha)}</span></div>
+    <div class="t-kv"><span>Cliente</span><span>${esc(v.cliente)}</span></div>
+    <div class="t-kv"><span>Vendedor</span><span>${esc(v.vendedor)}</span></div>
+    <div class="t-kv"><span>Condición</span><span>${esc(v.condicion)}</span></div>
+    <div class="t-kv"><span>Pago</span><span>${esc(v.medio)}</span></div>
+    <div class="t-sep"></div>
+    ${lineas}
+    <div class="t-sep"></div>
+    <div class="t-kv t-tot"><span>TOTAL</span><span>${fm(v.total)}</span></div>
+    <div class="t-c t-s">${cantidad(redondeo(unid))} unidad${unid === 1 ? '' : 'es'}</div>
+    <div class="t-sep"></div>
+    <div class="t-c t-s">¡Gracias por su compra!<br>Comprobante no válido como factura</div>
+  </div>`;
+}
+
+function ticketTexto(v) {
+  const L = [`*${NEGOCIO.nombre}*`, NEGOCIO.sub, '', `*Remito ${v.nro}*`, `Fecha: ${fechaHora(v.fecha)}`, `Cliente: ${v.cliente}`,
+    `Vendedor: ${v.vendedor}`, `Pago: ${v.medio} (${v.condicion})`, ''];
+  for (const i of v.items) L.push(`${cantidad(i.q)} x ${i.d} (${i.c})`, `    ${fm(i.pu)} c/u = ${fm(i.q * i.pu)}`);
+  L.push('', `*TOTAL: ${fm(v.total)}*`, '', '¡Gracias por su compra!');
+  return L.join('\n');
+}
+
+// Dibuja el ticket en un canvas (para compartirlo como imagen).
+async function ticketCanvas(v) {
+  const W = 520, M = 28, F = 24, LH = 32;
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d');
+  const fuente = (neg, px) => `${neg ? 'bold ' : ''}${px || F}px "Courier New", monospace`;
+  const logo = await new Promise(r => { const im = new Image(); im.onload = () => r(im); im.onerror = () => r(null); im.src = 'logo.jpg'; });
+  const envolver = (txt, f, ancho) => {
+    cx.font = f; const out = []; let l = '';
+    for (const p of String(txt).split(' ')) {
+      const t = l ? l + ' ' + p : p;
+      if (cx.measureText(t).width > ancho && l) { out.push(l); l = p; } else l = t;
+    }
+    if (l) out.push(l); return out;
+  };
+  const ops = [];
+  const centro = (txt, neg, px) => envolver(txt, fuente(neg, px), W - 2 * M).forEach(s => ops.push({ k: 't', s, f: fuente(neg, px), a: 'c', h: LH }));
+  const par = (a, b, neg, px) => {
+    const f = fuente(neg, px), ancho = W - 2 * M; cx.font = f;
+    if (cx.measureText(a).width + cx.measureText(b).width + 16 <= ancho) { ops.push({ k: 'kv', s: a, r: b, f, h: LH }); return; }
+    // no entra en una sola linea: el titulo arriba y el valor abajo, alineado a la derecha
+    envolver(a, f, ancho).forEach(s => ops.push({ k: 'kv', s, r: '', f, h: LH }));
+    envolver(b, f, ancho).forEach(s => ops.push({ k: 'kv', s: '', r: s, f, h: LH }));
+  };
+  const sep = () => ops.push({ k: 'sep', h: LH * 0.8 });
+  let logoH = 0;
+  if (logo) { logoH = Math.round(150 * logo.height / logo.width); ops.push({ k: 'img', h: logoH + 12 }); }
+  centro(NEGOCIO.nombre, true, 28); centro(NEGOCIO.sub, false, 20);
+  sep(); centro('REMITO ' + v.nro, true, 26);
+  par('Fecha', fechaHora(v.fecha)); par('Cliente', v.cliente); par('Vendedor', v.vendedor);
+  par('Condición', v.condicion); par('Pago', v.medio);
+  sep();
+  for (const i of v.items) {
+    envolver(i.d, fuente(false), W - 2 * M).forEach(s => ops.push({ k: 't', s, f: fuente(false), a: 'l', h: LH }));
+    par(`${cantidad(i.q)} x ${fm(i.pu)}`, fm(i.q * i.pu), true);
+    ops.push({ k: 't', s: i.c, f: fuente(false, 18), a: 'l', h: LH - 4, gris: true });
+  }
+  sep(); par('TOTAL', fm(v.total), true, 30); sep();
+  centro('¡Gracias por su compra!', false, 22); centro('Comprobante no válido como factura', false, 18);
+  const alto = ops.reduce((a, o) => a + o.h, 0) + 2 * M;
+  cv.width = W; cv.height = alto;
+  cx.fillStyle = '#fff'; cx.fillRect(0, 0, W, alto); cx.fillStyle = '#000'; cx.textBaseline = 'middle';
+  let y = M;
+  for (const o of ops) {
+    const cy = y + o.h / 2;
+    if (o.k === 'img') cx.drawImage(logo, (W - 150) / 2, y, 150, logoH);
+    else if (o.k === 'sep') { cx.fillRect(M, cy - 1, W - 2 * M, 2); }
+    else {
+      cx.font = o.f; cx.fillStyle = o.gris ? '#555' : '#000';
+      if (o.k === 't') { cx.textAlign = o.a === 'c' ? 'center' : 'left'; cx.fillText(o.s, o.a === 'c' ? W / 2 : M, cy); }
+      else { cx.textAlign = 'left'; cx.fillText(o.s, M, cy); cx.textAlign = 'right'; cx.fillText(o.r, W - M, cy); }
+      cx.fillStyle = '#000';
+    }
+    y += o.h;
+  }
+  return cv;
+}
+
+async function compartirTicket(v, modo) {
+  try {
+    if (modo === 'txt') {
+      const t = ticketTexto(v);
+      if (navigator.share) await navigator.share({ title: 'Remito ' + v.nro, text: t });
+      else { await navigator.clipboard.writeText(t); toast('Texto copiado'); }
+      return;
+    }
+    const cv = await ticketCanvas(v);
+    const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+    const nombre = `remito_${v.nro}.png`;
+    const file = new File([blob], nombre, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Remito ' + v.nro }); return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Ticket guardado como imagen en Descargas', 'ok');
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;   // el usuario cerró el menú de compartir
+    toast('No se pudo compartir el ticket', 'bad');
+  }
+}
+
+function verTicket(v) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="ticket-wrap">${ticketHTML(v)}</div>
+    <div class="sheet-f">
+      <button type="button" class="btn primary" data-t="img">Compartir imagen</button>
+      <button type="button" class="btn" data-t="print">Imprimir / PDF</button>
+      <button type="button" class="btn" data-t="txt">Compartir texto</button>
+      <button type="button" class="btn" data-t="x">Cerrar</button></div></div>`;
+  m.hidden = false;
+  const onKey = e => { if (e.key === 'Escape') cerrar(); };
+  const cerrar = () => { m.hidden = true; m.innerHTML = ''; m.onclick = null; document.removeEventListener('keydown', onKey); };
+  document.addEventListener('keydown', onKey);
+  m.onclick = e => {
+    const b = e.target.closest('[data-t]');
+    if (!b) { if (e.target === m) cerrar(); return; }
+    const t = b.dataset.t;
+    if (t === 'x') cerrar(); else if (t === 'print') window.print(); else compartirTicket(v, t);
+  };
 }
 
 /* ================= productos ================= */
@@ -402,7 +536,8 @@ function renderVentas() {
         ${v.anulada ? ' · ANULADA' + (v.anuladaPost ? ' (ya estaba exportada: anularla también en el Excel)' : '') : (v.exportada ? ' · exportada' : '')}</small></div>
         <div class="s-der"><b>${fm(v.total)}</b>${v.anulada || esVendedor() ? '' : `<button type="button" class="btn-mini" data-act="anular" data-id="${esc(v.id)}">Anular</button>`}</div></summary>
       ${v.items.map(i => `<div class="lin"><span>${cantidad(i.q)} × ${esc(i.c)} <small class="muted">${esc(i.d)}</small></span><span>${fm(i.q * i.pu)}</span></div>`).join('')}
-      ${v.anulada || esVendedor() ? '' : `<div class="acc"><button type="button" class="btn danger" data-act="anular" data-id="${esc(v.id)}">Anular venta</button></div>`}
+      <div class="acc"><button type="button" class="btn" data-act="ticket" data-id="${esc(v.id)}">Ver / compartir remito</button>
+        ${v.anulada || esVendedor() ? '' : `<button type="button" class="btn danger" data-act="anular" data-id="${esc(v.id)}">Anular venta</button>`}</div>
     </details>`).join('');
 }
 function renderBadge() {
@@ -647,12 +782,12 @@ async function exportar(soloPendientes) {
   const sal = [], lib = [];
   for (const v of vs) {
     const f = fechaCorta(v.fecha);
-    for (const it of v.items) sal.push([v.nro, f, dec(it.q), it.c, v.cliente, v.vendedor]);
+    for (const it of v.items) sal.push([v.nro, f, dec(it.q), it.c, v.cliente, v.vendedor, dec(it.pu), it.lista === 'manual' ? 'Manual' : nombreLista(it.lista)]);
     lib.push([v.remito, f, v.cliente, dec(v.total), v.vendedor, v.condicion, v.medio]);
   }
   const s = sello();
   const ok = await entregar([
-    { nombre: `salidas_${s}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Fecha', 'Cantidad', 'Codigo Producto', 'Cliente', 'Vendedor'], sal) },
+    { nombre: `salidas_${s}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Fecha', 'Cantidad', 'Codigo Producto', 'Cliente', 'Vendedor', 'Precio Unitario', 'Lista'], sal) },
     { nombre: `libroventas_${s}.csv`, tipo: 'text/csv', texto: csv(['REMITO', 'FECHA', 'CLIENTE', 'IMPORTE', 'vendedor', 'Condicion de Venta', 'MEDIO PAGO'], lib) }
   ]);
   if (ok) { vs.forEach(v => { v.exportada = true; }); await guardar('ventas'); renderVentas(); renderBadge(); toast(`${vs.length} ventas exportadas`, 'ok'); }
@@ -725,7 +860,7 @@ function renderDatos() {
     <div class="kv"><span>Importados</span><b>${m && m.importado ? fechaHora(m.importado) : '-'}</b></div>
     <div class="kv"><span>Origen</span><b>${m && m.origen ? esc(m.origen) : '-'}</b></div>`;
   $('#autoAgregar').checked = !!S.cfg.autoAgregar;
-  $('#prefijo').value = S.cfg.prefijoRemito;
+  $('#ticketAuto').checked = S.cfg.ticketAuto !== false;  $('#prefijo').value = S.cfg.prefijoRemito;
   $('#nroRemito').value = S.cfg.siguienteRemito;
   $('#btnInstalar').hidden = !S.instalar;
 }
@@ -1057,7 +1192,7 @@ function bind() {
     $('#' + id).addEventListener('change', e => { S.cfg[clave] = e.target.value; guardar('cfg'); });
   }
   $('#autoAgregar').addEventListener('change', e => { S.cfg.autoAgregar = e.target.checked; guardar('cfg'); });
-  $('#prefijo').addEventListener('change', e => { S.cfg.prefijoRemito = e.target.value; guardar('cfg'); });
+  $('#ticketAuto').addEventListener('change', e => { S.cfg.ticketAuto = e.target.checked; guardar('cfg'); });  $('#prefijo').addEventListener('change', e => { S.cfg.prefijoRemito = e.target.value; guardar('cfg'); });
   $('#nroRemito').addEventListener('change', e => { const n = parseInt(e.target.value, 10); if (n > 0) { S.cfg.siguienteRemito = n; guardar('cfg'); } else e.target.value = S.cfg.siguienteRemito; });
 
   $('#fileImport').addEventListener('change', async e => {
@@ -1095,6 +1230,7 @@ function bind() {
     else if (a === 'cart-del') { S.cart.splice(i, 1); renderCart(); }
     else if (a === 'prod') detalleProducto(b.dataset.c);
     else if (a === 'anular') anularVenta(b.dataset.id);
+    else if (a === 'ticket') { const v = S.ventas.find(x => x.id === b.dataset.id); if (v) verTicket(v); }
     else if (a === 'exportar') exportar(b.dataset.p === '1');
     else if (a === 'exportar-bajas') exportarBajas();
     else if (a === 'sug') elegirSugerido(b.dataset.d, b.dataset.c);
