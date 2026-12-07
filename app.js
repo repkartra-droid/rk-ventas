@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '18';
+const VERSION_APP = '19';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -733,7 +733,9 @@ const sello = () => { const d = new Date(); return `${d.getFullYear()}${pad(d.ge
 
 // Pregunta que hacer con el archivo: compartir, elegir una carpeta (si el navegador lo permite) o guardar en Descargas.
 async function entregar(archivos) {
-  const files = archivos.map(a => new File([a.texto], a.nombre, { type: a.tipo }));
+  const files = archivos.map(a => new File([a.blob || a.texto], a.nombre, { type: a.tipo }));
+  const tks = files.filter(f => f.name.startsWith('ticket_')).length;
+  const nombres = files.filter(f => !f.name.startsWith('ticket_')).map(f => esc(f.name)).concat(tks ? [`${tks} ticket${tks === 1 ? '' : 's'} (imagen)`] : []);
   const puedeCompartir = !!(navigator.canShare && navigator.canShare({ files }));
   const puedeCarpeta = typeof window.showDirectoryPicker === 'function';
   const botones = [{ t: 'Cancelar', v: 'x' }];
@@ -742,7 +744,7 @@ async function entregar(archivos) {
   botones.push({ t: 'Guardar en Descargas', v: 'descargar', cls: puedeCarpeta ? '' : 'primary' });
   const r = await modal({
     titulo: files.length > 1 ? 'Guardar archivos' : 'Guardar archivo', botones,
-    html: `<p>${files.map(f => esc(f.name)).join('<br>')}</p>` + (puedeCarpeta ? '' :
+    html: `<p>${nombres.join('<br>')}</p>` + (puedeCarpeta ? '' :
       '<p class="nota">Para elegir en qué carpeta se guarda: en Chrome abrí el menú ⋮ → Configuración → Descargas y activá "Preguntar dónde guardar los archivos". También podés usar Compartir y mandarlo a Drive u otra app.</p>')
   });
   if (!r || r === 'x') return false;
@@ -787,10 +789,20 @@ async function exportar(soloPendientes) {
     lib.push([v.remito, f, v.cliente, dec(v.total), v.vendedor, v.condicion, v.medio]);
   }
   const s = sello();
-  const ok = await entregar([
+  const archivos = [
     { nombre: `salidas_${s}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Fecha', 'Cantidad', 'Codigo Producto', 'Cliente', 'Vendedor', 'Precio Unitario', 'Lista'], sal) },
     { nombre: `libroventas_${s}.csv`, tipo: 'text/csv', texto: csv(['REMITO', 'FECHA', 'CLIENTE', 'IMPORTE', 'vendedor', 'Condicion de Venta', 'MEDIO PAGO'], lib) }
-  ]);
+  ];
+  // Un ticket (imagen JPG) por cada venta: la macro del Excel los copia a la carpeta Tickets de la PC
+  toast('Preparando tickets...');
+  for (const v of vs) {
+    try {
+      const cv = await ticketCanvas(v);
+      const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
+      if (blob) archivos.push({ nombre: `ticket_${v.nro}.jpg`, tipo: 'image/jpeg', blob });
+    } catch { /* si un ticket falla, igual se exportan los datos */ }
+  }
+  const ok = await entregar(archivos);
   if (ok) { vs.forEach(v => { v.exportada = true; }); await guardar('ventas'); renderVentas(); renderBadge(); toast(`${vs.length} ventas exportadas`, 'ok'); }
 }
 
