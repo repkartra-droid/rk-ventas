@@ -1,5 +1,5 @@
-const CACHE = 'rk-ventas-v19';
-const ARCHIVOS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'rk-ventas-v21';
+const ARCHIVOS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-v2-192.png', 'icon-v2-512.png', 'logo.jpg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
@@ -17,7 +17,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   const url = new URL(req.url);
-  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.endsWith('datos.json')) return;
+  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.endsWith('datos.json') || url.searchParams.has('chk')) return;
   e.respondWith((async () => {
     const red = fetch(req, { cache: 'no-cache' }).then(r => {
       if (r && r.ok) { const copia = r.clone(); caches.open(CACHE).then(c => c.put(req, copia)); }

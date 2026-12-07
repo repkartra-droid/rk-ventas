@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '19';
+const VERSION_APP = '21';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -734,8 +734,7 @@ const sello = () => { const d = new Date(); return `${d.getFullYear()}${pad(d.ge
 // Pregunta que hacer con el archivo: compartir, elegir una carpeta (si el navegador lo permite) o guardar en Descargas.
 async function entregar(archivos) {
   const files = archivos.map(a => new File([a.blob || a.texto], a.nombre, { type: a.tipo }));
-  const tks = files.filter(f => f.name.startsWith('ticket_')).length;
-  const nombres = files.filter(f => !f.name.startsWith('ticket_')).map(f => esc(f.name)).concat(tks ? [`${tks} ticket${tks === 1 ? '' : 's'} (imagen)`] : []);
+  const nombres = archivos.map(a => esc(a.etiqueta || a.nombre));
   const puedeCompartir = !!(navigator.canShare && navigator.canShare({ files }));
   const puedeCarpeta = typeof window.showDirectoryPicker === 'function';
   const botones = [{ t: 'Cancelar', v: 'x' }];
@@ -779,6 +778,35 @@ function descargarArchivos(files) {
   return true;
 }
 
+// ZIP minimo (sin compresion: los JPG ya estan comprimidos). Compatible con Windows y con Expand-Archive.
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+async function crearZip(items) {
+  const enc = new TextEncoder(), partes = [], central = []; let offset = 0;
+  const d = new Date(), dosT = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+    dosD = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  for (const a of items) {
+    const data = new Uint8Array(await a.blob.arrayBuffer()), name = enc.encode(a.nombre), crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, dosT, true); lh.setUint16(12, dosD, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    partes.push(lh.buffer, name, data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, dosT, true); ch.setUint16(14, dosD, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, name.length, true);
+    ch.setUint16(30, 0, true); ch.setUint16(32, 0, true); ch.setUint16(34, 0, true); ch.setUint16(36, 0, true); ch.setUint32(38, 0, true); ch.setUint32(42, offset, true);
+    central.push(ch.buffer, name);
+    offset += 30 + name.length + data.length;
+  }
+  const csize = central.reduce((s, p) => s + p.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(4, 0, true); end.setUint16(6, 0, true);
+  end.setUint16(8, items.length, true); end.setUint16(10, items.length, true); end.setUint32(12, csize, true); end.setUint32(16, offset, true); end.setUint16(20, 0, true);
+  return new Blob([...partes, ...central, end.buffer], { type: 'application/zip' });
+}
+
 async function exportar(soloPendientes) {
   const vs = S.ventas.filter(v => !v.anulada && (!soloPendientes || !v.exportada));
   if (!vs.length) return toast('No hay ventas para exportar', 'bad');
@@ -793,14 +821,20 @@ async function exportar(soloPendientes) {
     { nombre: `salidas_${s}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Fecha', 'Cantidad', 'Codigo Producto', 'Cliente', 'Vendedor', 'Precio Unitario', 'Lista'], sal) },
     { nombre: `libroventas_${s}.csv`, tipo: 'text/csv', texto: csv(['REMITO', 'FECHA', 'CLIENTE', 'IMPORTE', 'vendedor', 'Condicion de Venta', 'MEDIO PAGO'], lib) }
   ];
-  // Un ticket (imagen JPG) por cada venta: la macro del Excel los copia a la carpeta Tickets de la PC
+  // Un ticket (imagen JPG) por cada venta, todos juntos en un solo ZIP (varios archivos sueltos pueden perderse al guardar).
+  // La macro del Excel abre el ZIP y copia los tickets a la carpeta Tickets de la PC.
   toast('Preparando tickets...');
+  const tickets = [];
   for (const v of vs) {
     try {
       const cv = await ticketCanvas(v);
       const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
-      if (blob) archivos.push({ nombre: `ticket_${v.nro}.jpg`, tipo: 'image/jpeg', blob });
+      if (blob) tickets.push({ nombre: `ticket_${v.nro}.jpg`, blob });
     } catch { /* si un ticket falla, igual se exportan los datos */ }
+  }
+  if (tickets.length) {
+    archivos.push({ nombre: `tickets_${s}.zip`, tipo: 'application/zip', blob: await crearZip(tickets),
+      etiqueta: `tickets_${s}.zip (${tickets.length} ticket${tickets.length === 1 ? '' : 's'})` });
   }
   const ok = await entregar(archivos);
   if (ok) { vs.forEach(v => { v.exportada = true; }); await guardar('ventas'); renderVentas(); renderBadge(); toast(`${vs.length} ventas exportadas`, 'ok'); }
@@ -1280,6 +1314,34 @@ function bind() {
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.instalar = e; if (S.vista === 'datos') renderDatos(); });
 }
 
+/* ================= actualizacion automatica de la app ================= */
+// Al volver a la app (o cada 10 min, con internet) compara la version publicada con la instalada.
+// Si hay una nueva y no hay nada a medias, se recarga sola; si hay una venta o ingreso a medias, avisa con un boton.
+let ultimoChequeo = 0;
+function avisoActualizar(v) {
+  if ($('#avisoVersion')) return;
+  const d = document.createElement('div'); d.id = 'avisoVersion';
+  d.innerHTML = '<span>Hay una versión nueva de la app</span><button type="button" class="btn primary">Actualizar</button>';
+  d.querySelector('button').onclick = () => { try { sessionStorage.setItem('rk-recarga', v); } catch { /* sin storage */ } location.reload(); };
+  document.body.appendChild(d);
+}
+async function buscarActualizacion(forzar) {
+  if (!navigator.onLine || !location.protocol.startsWith('http')) return;
+  if (!forzar && Date.now() - ultimoChequeo < 60000) return;
+  ultimoChequeo = Date.now();
+  try {
+    const r = await fetch('sw.js?chk=1', { cache: 'no-store' });
+    if (!r.ok) return;
+    const m = (await r.text()).match(/rk-ventas-v(\d+)/);
+    if (!m || !(Number(m[1]) > Number(VERSION_APP))) return;
+    try { const reg = await navigator.serviceWorker.getRegistration(); if (reg) await reg.update(); } catch { /* sin service worker */ }
+    const libre = !S.cart.length && !S.ingCart.length && $('#modal').hidden && $('#camara').hidden;
+    let probado = null; try { probado = sessionStorage.getItem('rk-recarga'); } catch { /* sin storage */ }
+    if (libre && probado !== m[1]) { try { sessionStorage.setItem('rk-recarga', m[1]); } catch { /* sin storage */ } location.reload(); }
+    else avisoActualizar(m[1]);
+  } catch { /* sin conexion o sitio no disponible: se reintenta mas tarde */ }
+}
+
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
@@ -1302,6 +1364,10 @@ async function init() {
   bind(); poblarFormulario(); mostrar('venta'); renderTodo();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  setTimeout(() => buscarActualizacion(true), 2500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) buscarActualizacion(); });
+  window.addEventListener('online', () => buscarActualizacion());
+  setInterval(() => buscarActualizacion(), 600000);
   if (S.pin) {
     if (hayCrypto()) await bloquear();
     else padAbrir({ titulo: 'App bloqueada', msg: 'Abrí la app desde su dirección https para poder desbloquearla.', largo: S.pin.largo, validar: async () => ({ ok: false, msg: 'Se necesita conexión segura (https).' }) });
