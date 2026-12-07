@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '22';
+const VERSION_APP = '23';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -346,10 +346,13 @@ async function confirmarVenta() {
   }
 
   const cliente = $('#cliente').value.trim() || 'Consumidor Final';
+  const circuito = $('#circuito').value.trim();
+  if (circuito && !(S.cfg.circuitos || []).some(x => claveCta(x) === claveCta(circuito))) S.cfg.circuitos = [...(S.cfg.circuitos || []), circuito];
+  S.cfg.circuitoActual = circuito;   // queda cargado para las proximas ventas del mismo lugar
   const remito = S.cfg.siguienteRemito;
   const venta = {
     id: uid(), remito, nro: S.cfg.prefijoRemito + remito, fecha: new Date().toISOString(),
-    cliente, vendedor: S.cfg.vendedor, condicion: S.cfg.condicion, medio: S.cfg.medio,
+    cliente, circuito, vendedor: S.cfg.vendedor, condicion: S.cfg.condicion, medio: S.cfg.medio,
     items: S.cart.map(x => ({ c: x.c, d: x.d, q: x.q, pu: x.pu, lista: x.manual ? 'manual' : x.lista })),
     total: totalCarrito(), anulada: false, exportada: false
   };
@@ -1175,6 +1178,8 @@ function poblarFormulario() {
   opciones($('#condicion'), S.cfg.condiciones, S.cfg.condicion);
   opciones($('#medio'), S.cfg.mediosPago, S.cfg.medio);
   $('#dlClientes').innerHTML = S.clientes.map(c => `<option value="${esc(c)}">`).join('');
+  $('#dlCircuitos').innerHTML = (S.cfg.circuitos || []).map(x => `<option value="${esc(x)}">`).join('');
+  $('#circuito').value = S.cfg.circuitoActual || '';
 }
 
 function renderEstado() {
@@ -1492,6 +1497,7 @@ function bind() {
     if (S.cart.length && !await confirmar('Limpiar venta', '<p>Se descartan los productos de la venta actual.</p>', 'Limpiar', 'danger')) return;
     limpiarVenta();
   });
+  $('#circuito').addEventListener('change', e => { S.cfg.circuitoActual = e.target.value.trim(); guardar('cfg'); });
   $('#busca').addEventListener('input', renderProductos);
   $('#soloBajo').addEventListener('change', renderProductos);
 
