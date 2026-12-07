@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '17';
+const VERSION_APP = '18';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -285,7 +285,8 @@ function agregar(p, q) {
   q = Number(q) > 0 ? Number(q) : 1;
   const l = S.cfg.lista, pu = precioDe(p, l);
   const ex = S.cart.find(x => x.c === p.c && !x.manual && x.lista === l);
-  if (ex) ex.q = redondeo(ex.q + q); else S.cart.push({ c: p.c, d: p.d, q, lista: l, pu, manual: false });
+  if (ex) { ex.q = redondeo(ex.q + q); S.cart.splice(S.cart.indexOf(ex), 1); S.cart.unshift(ex); }   // el ultimo agregado queda arriba
+  else S.cart.unshift({ c: p.c, d: p.d, q, lista: l, pu, manual: false });
   const enCarro = S.cart.filter(x => x.c === p.c).reduce((a, x) => a + x.q, 0);
   if (enCarro > disponible(p.c)) toast(`Stock insuficiente de ${p.c} (disponible ${cantidad(disponible(p.c))})`, 'bad');
   else if (!pu) toast(`${p.c} no tiene precio en ${nombreLista(l)}: ingresalo en la venta`, 'bad');
