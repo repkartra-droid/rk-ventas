@@ -140,6 +140,62 @@
     <div id="listaIng"></div>
   </section>
 
+  <!-- ===================== CUENTAS CORRIENTES ===================== -->
+  <section id="v-cuentas" class="vista" hidden>
+    <div id="ctaLista">
+      <div class="panel form">
+        <h2>Nueva cuenta corriente</h2>
+        <label>Cliente
+          <input id="ctaCliente" type="text" list="dlClientes" autocomplete="off" placeholder="Nombre del cliente">
+        </label>
+        <label>Circuito
+          <input id="ctaCircuito" type="text" list="dlCircuitos" autocomplete="off" placeholder="Dónde se realiza (ej: Circuito de Zárate)">
+          <datalist id="dlCircuitos"></datalist>
+        </label>
+        <div class="row"><button type="button" id="btnCtaCrear" class="btn primary big">CREAR CUENTA</button></div>
+      </div>
+      <div class="panel">
+        <h2>Cuentas abiertas <span id="ctaCount" class="muted"></span></h2>
+        <div id="ctaItems"></div>
+      </div>
+    </div>
+
+    <div id="ctaDetalle" hidden>
+      <div class="panel">
+        <div class="cta-cab">
+          <div><h2 id="ctaTitulo"></h2><small id="ctaSub"></small></div>
+          <button type="button" class="btn" data-act="cta-volver">Volver</button>
+        </div>
+      </div>
+
+      <form id="scanCtaForm" class="scan" autocomplete="off">
+        <input id="scanCta" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
+               enterkeyhint="search" placeholder="Escaneá, o escribí código o nombre..." aria-label="Producto a cargar en la cuenta">
+        <button type="button" id="btnCamCta" class="icon-btn" aria-label="Escanear con la cámara">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
+        </button>
+        <button type="submit" class="btn primary">Buscar</button>
+      </form>
+      <div id="sugCta" class="sug" hidden></div>
+      <div id="cardCta"></div>
+
+      <div class="panel">
+        <h2>Productos de la cuenta <span id="ctaLinCount" class="muted"></span></h2>
+        <div id="ctaLineas"></div>
+        <div class="total"><span>Total de la cuenta</span><b id="ctaTotal">$ 0,00</b></div>
+        <div class="cta-acc">
+          <button type="button" class="btn primary" data-act="cta-ticket">Finalizar y ver ticket</button>
+          <button type="button" class="btn" data-act="cta-cerrar">Cerrar cuenta y hacer remito</button>
+        </div>
+        <div class="cta-acc">
+          <button type="button" class="btn" data-act="cta-editar">Cambiar cliente o circuito</button>
+          <button type="button" class="btn danger" data-act="cta-borrar">Eliminar cuenta</button>
+        </div>
+        <p class="nota">Los productos cargados descuentan stock desde que se agregan. Al cerrar la cuenta se genera el remito (condición Cta Cte) con todo lo que se llevó, y se exporta a la PC como cualquier otra venta.</p>
+      </div>
+    </div>
+  </section>
+
   <!-- ===================== DATOS ===================== -->
   <section id="v-datos" class="vista" hidden>
     <div class="panel">
@@ -209,6 +265,7 @@
   <button type="button" data-act="tab" data-v="venta">Venta</button>
   <button type="button" data-act="tab" data-v="productos">Productos</button>
   <button type="button" data-act="tab" data-v="ventas">Ventas <i id="badgeVentas" hidden></i></button>
+  <button type="button" data-act="tab" data-v="cuentas">Cuentas <i id="badgeCuentas" hidden></i></button>
   <button type="button" data-act="tab" data-v="ingreso">Ingreso</button>
   <button type="button" data-act="tab" data-v="datos">Datos</button>
 </nav>

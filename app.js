@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '21';
+const VERSION_APP = '22';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -65,6 +65,7 @@ const S = {
   },
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
   ingresos: [], bajas: [], proveedores: [], imagenes: {}, ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
+  cuentas: [], ctaSel: null, ctaCurrent: null, ctaQty: 1,
   pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
@@ -86,6 +87,8 @@ function calcularVendidos() {
     if (v.anulada) continue;
     for (const it of v.items) S.vendidos.set(it.c, (S.vendidos.get(it.c) || 0) + it.q);
   }
+  // lo cargado en cuentas corrientes abiertas ya salio del stock
+  for (const c of S.cuentas) for (const it of c.items) S.vendidos.set(it.c, (S.vendidos.get(it.c) || 0) + it.q);
   S.ingresados.clear();
   for (const g of S.ingresos) {
     if (g.anulado) continue;
@@ -139,12 +142,14 @@ function mostrar(v) {
   ocultarSug();
   if (esVendedor() && (v === 'datos' || v === 'ingreso')) v = 'venta';
   S.vista = v;
+  if (v === 'cuentas') S.ctaCurrent = null;
   $$('.vista').forEach(s => { s.hidden = s.id !== 'v-' + v; });
   $$('.tabs button').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   if (v === 'productos') renderProductos();
   if (v === 'ventas') renderVentas();
   if (v === 'datos') renderDatos();
   if (v === 'ingreso') renderIngreso();
+  if (v === 'cuentas') renderCuentas();
   window.scrollTo(0, 0);
   if (v === 'venta' && matchMedia('(pointer:fine)').matches) $('#scan').focus();
   if (v === 'ingreso' && matchMedia('(pointer:fine)').matches) $('#scanIng').focus();
@@ -178,10 +183,11 @@ function sugerir(texto) {
   algunos.sort((a, b) => b.n - a.n || a.p.d.localeCompare(b.p.d));
   return { lista: algunos.slice(0, 30).map(x => x.p), total: algunos.length, parcial: true };
 }
-const ocultarSug = () => { for (const id of ['#sug', '#sugIng']) { const b = $(id); b.hidden = true; b.innerHTML = ''; } };
+const ocultarSug = () => { for (const id of ['#sug', '#sugIng', '#sugCta']) { const b = $(id); b.hidden = true; b.innerHTML = ''; } };
+const campoDe = donde => $(donde === 'ingreso' ? '#scanIng' : donde === 'cuenta' ? '#scanCta' : '#scan');
 function mostrarSug(donde) {
-  const input = donde === 'ingreso' ? $('#scanIng') : $('#scan');
-  const box = donde === 'ingreso' ? $('#sugIng') : $('#sug');
+  const input = campoDe(donde);
+  const box = $(donde === 'ingreso' ? '#sugIng' : donde === 'cuenta' ? '#sugCta' : '#sug');
   const txt = input.value;
   if (txt.trim().length < 2 || codigoExacto(txt)) { box.hidden = true; box.innerHTML = ''; return; }
   const r = sugerir(txt);
@@ -199,12 +205,14 @@ let tSug;
 const programarSug = donde => { clearTimeout(tSug); tSug = setTimeout(() => mostrarSug(donde), 150); };
 function elegirSugerido(donde, codigo) {
   clearTimeout(tSug); ocultarSug();
-  if (donde === 'ingreso') { $('#scanIng').value = ''; buscarIngreso(codigo); }
-  else { $('#scan').value = ''; buscar(codigo); }
+  campoDe(donde).value = '';
+  if (donde === 'ingreso') buscarIngreso(codigo);
+  else if (donde === 'cuenta') buscarCuenta(codigo);
+  else buscar(codigo);
 }
 // Enter: si es un codigo exacto lo busca; si no, elige el unico resultado o pide que elijas de la lista.
 function enviarBusqueda(donde) {
-  const input = donde === 'ingreso' ? $('#scanIng') : $('#scan');
+  const input = campoDe(donde);
   const v = input.value;
   clearTimeout(tSug);
   if (!codigoExacto(v) && v.trim().length >= 2) {
@@ -213,7 +221,7 @@ function enviarBusqueda(donde) {
     if (r.lista.length > 1) { mostrarSug(donde); toast('Elegí un producto de la lista'); return; }
   }
   input.value = ''; ocultarSug();
-  if (donde === 'ingreso') buscarIngreso(v); else buscar(v);
+  if (donde === 'ingreso') buscarIngreso(v); else if (donde === 'cuenta') buscarCuenta(v); else buscar(v);
 }
 
 function buscar(texto) {
@@ -231,6 +239,7 @@ function buscar(texto) {
 }
 function procesarEscaneo(valor) {
   if (S.vista === 'ingreso') { $('#scanIng').value = ''; buscarIngreso(valor); return; }
+  if (S.vista === 'cuentas') { $('#scanCta').value = ''; buscarCuenta(valor); return; }
   $('#scan').value = '';
   buscar(valor);
 }
@@ -277,7 +286,7 @@ function setLista(l) {
     x.lista = l; x.pu = p ? precioDe(p, l) : 0;
   }
   guardar('cfg');
-  renderListaSel(); renderCard(); renderCart();
+  renderListaSel(); renderCard(); renderCart(); renderCardCta();
 }
 
 /* ================= venta: carrito ================= */
@@ -360,33 +369,38 @@ const NEGOCIO = { nombre: 'REP KART', sub: 'Repuestos y accesorios para karting'
 
 function ticketHTML(v) {
   const lineas = v.items.map(i => `<div class="t-it"><div>${esc(i.d)}</div>
-      <div class="t-f"><span>${cantidad(i.q)} x ${fm(i.pu)}</span><b>${fm(i.q * i.pu)}</b></div><small>${esc(i.c)}</small></div>`).join('');
+      <div class="t-f"><span>${cantidad(i.q)} x ${fm(i.pu)}</span><b>${fm(i.q * i.pu)}</b></div><small>${esc(i.c)}${i.f ? ' · ' + fechaCorta(i.f) : ''}</small></div>`).join('');
   const unid = v.items.reduce((a, i) => a + i.q, 0);
   return `<div class="ticket" id="ticket">
     <img class="t-logo" src="logo.jpg" alt="Rep Kart">
     <div class="t-c"><b>${NEGOCIO.nombre}</b><br>${NEGOCIO.sub}</div>
     <div class="t-sep"></div>
-    <div class="t-c"><b>REMITO ${esc(v.nro)}</b></div>
+    <div class="t-c"><b>${esc(tituloTicket(v))}</b></div>
     <div class="t-kv"><span>Fecha</span><span>${fechaHora(v.fecha)}</span></div>
     <div class="t-kv"><span>Cliente</span><span>${esc(v.cliente)}</span></div>
+    ${v.circuito ? `<div class="t-kv"><span>Circuito</span><span>${esc(v.circuito)}</span></div>` : ''}
     <div class="t-kv"><span>Vendedor</span><span>${esc(v.vendedor)}</span></div>
-    <div class="t-kv"><span>Condición</span><span>${esc(v.condicion)}</span></div>
-    <div class="t-kv"><span>Pago</span><span>${esc(v.medio)}</span></div>
+    ${v.estadoCuenta ? '' : `<div class="t-kv"><span>Condición</span><span>${esc(v.condicion)}</span></div>
+    <div class="t-kv"><span>Pago</span><span>${esc(v.medio)}</span></div>`}
     <div class="t-sep"></div>
     ${lineas}
     <div class="t-sep"></div>
-    <div class="t-kv t-tot"><span>TOTAL</span><span>${fm(v.total)}</span></div>
+    <div class="t-kv t-tot"><span>${v.estadoCuenta ? 'SALDO' : 'TOTAL'}</span><span>${fm(v.total)}</span></div>
     <div class="t-c t-s">${cantidad(redondeo(unid))} unidad${unid === 1 ? '' : 'es'}</div>
     <div class="t-sep"></div>
-    <div class="t-c t-s">¡Gracias por su compra!<br>Comprobante no válido como factura</div>
+    <div class="t-c t-s">${v.estadoCuenta ? 'Cuenta corriente abierta: queda pendiente de pago' : '¡Gracias por su compra!'}<br>Comprobante no válido como factura</div>
   </div>`;
 }
+const tituloTicket = v => v.titulo || 'REMITO ' + v.nro;
 
 function ticketTexto(v) {
-  const L = [`*${NEGOCIO.nombre}*`, NEGOCIO.sub, '', `*Remito ${v.nro}*`, `Fecha: ${fechaHora(v.fecha)}`, `Cliente: ${v.cliente}`,
-    `Vendedor: ${v.vendedor}`, `Pago: ${v.medio} (${v.condicion})`, ''];
-  for (const i of v.items) L.push(`${cantidad(i.q)} x ${i.d} (${i.c})`, `    ${fm(i.pu)} c/u = ${fm(i.q * i.pu)}`);
-  L.push('', `*TOTAL: ${fm(v.total)}*`, '', '¡Gracias por su compra!');
+  const L = [`*${NEGOCIO.nombre}*`, NEGOCIO.sub, '', `*${tituloTicket(v)}*`, `Fecha: ${fechaHora(v.fecha)}`, `Cliente: ${v.cliente}`];
+  if (v.circuito) L.push(`Circuito: ${v.circuito}`);
+  L.push(`Vendedor: ${v.vendedor}`);
+  if (!v.estadoCuenta) L.push(`Pago: ${v.medio} (${v.condicion})`);
+  L.push('');
+  for (const i of v.items) L.push(`${cantidad(i.q)} x ${i.d} (${i.c})${i.f ? ' - ' + fechaCorta(i.f) : ''}`, `    ${fm(i.pu)} c/u = ${fm(i.q * i.pu)}`);
+  L.push('', `*${v.estadoCuenta ? 'SALDO' : 'TOTAL'}: ${fm(v.total)}*`, '', v.estadoCuenta ? 'Cuenta corriente abierta' : '¡Gracias por su compra!');
   return L.join('\n');
 }
 
@@ -417,17 +431,20 @@ async function ticketCanvas(v) {
   let logoH = 0;
   if (logo) { logoH = Math.round(150 * logo.height / logo.width); ops.push({ k: 'img', h: logoH + 12 }); }
   centro(NEGOCIO.nombre, true, 28); centro(NEGOCIO.sub, false, 20);
-  sep(); centro('REMITO ' + v.nro, true, 26);
-  par('Fecha', fechaHora(v.fecha)); par('Cliente', v.cliente); par('Vendedor', v.vendedor);
-  par('Condición', v.condicion); par('Pago', v.medio);
+  sep(); centro(tituloTicket(v), true, 26);
+  par('Fecha', fechaHora(v.fecha)); par('Cliente', v.cliente);
+  if (v.circuito) par('Circuito', v.circuito);
+  par('Vendedor', v.vendedor);
+  if (!v.estadoCuenta) { par('Condición', v.condicion); par('Pago', v.medio); }
   sep();
   for (const i of v.items) {
     envolver(i.d, fuente(false), W - 2 * M).forEach(s => ops.push({ k: 't', s, f: fuente(false), a: 'l', h: LH }));
     par(`${cantidad(i.q)} x ${fm(i.pu)}`, fm(i.q * i.pu), true);
-    ops.push({ k: 't', s: i.c, f: fuente(false, 18), a: 'l', h: LH - 4, gris: true });
+    ops.push({ k: 't', s: i.c + (i.f ? ' · ' + fechaCorta(i.f) : ''), f: fuente(false, 18), a: 'l', h: LH - 4, gris: true });
   }
-  sep(); par('TOTAL', fm(v.total), true, 30); sep();
-  centro('¡Gracias por su compra!', false, 22); centro('Comprobante no válido como factura', false, 18);
+  sep(); par(v.estadoCuenta ? 'SALDO' : 'TOTAL', fm(v.total), true, 30); sep();
+  centro(v.estadoCuenta ? 'Cuenta corriente abierta: pendiente de pago' : '¡Gracias por su compra!', false, v.estadoCuenta ? 18 : 22);
+  centro('Comprobante no válido como factura', false, 18);
   const alto = ops.reduce((a, o) => a + o.h, 0) + 2 * M;
   cv.width = W; cv.height = alto;
   cx.fillStyle = '#fff'; cx.fillRect(0, 0, W, alto); cx.fillStyle = '#000'; cx.textBaseline = 'middle';
@@ -451,15 +468,15 @@ async function compartirTicket(v, modo) {
   try {
     if (modo === 'txt') {
       const t = ticketTexto(v);
-      if (navigator.share) await navigator.share({ title: 'Remito ' + v.nro, text: t });
+      if (navigator.share) await navigator.share({ title: tituloTicket(v), text: t });
       else { await navigator.clipboard.writeText(t); toast('Texto copiado'); }
       return;
     }
     const cv = await ticketCanvas(v);
     const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
-    const nombre = `remito_${v.nro}.png`;
+    const nombre = v.archivo ? `${v.archivo}.png` : `remito_${v.nro}.png`;
     const file = new File([blob], nombre, { type: 'image/png' });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Remito ' + v.nro }); return; }
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: tituloTicket(v) }); return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('Ticket guardado como imagen en Descargas', 'ok');
@@ -533,7 +550,7 @@ function renderVentas() {
   if (!S.ventas.length) { el.innerHTML = '<p class="vacio">Todavía no hay ventas.</p>'; return; }
   el.innerHTML = [...S.ventas].reverse().map(v => `
     <details class="venta ${v.anulada ? 'anulada' : ''}">
-      <summary><div><b>${esc(v.nro)}</b> · ${esc(v.cliente)}<br><small class="muted">${fechaHora(v.fecha)} · ${esc(v.vendedor)} · ${esc(v.medio)}
+      <summary><div><b>${esc(v.nro)}</b> · ${esc(v.cliente)}${v.circuito ? ' · ' + esc(v.circuito) : ''}<br><small class="muted">${fechaHora(v.fecha)} · ${esc(v.vendedor)} · ${esc(v.medio)}
         ${v.anulada ? ' · ANULADA' + (v.anuladaPost ? ' (ya estaba exportada: anularla también en el Excel)' : '') : (v.exportada ? ' · exportada' : '')}</small></div>
         <div class="s-der"><b>${fm(v.total)}</b>${v.anulada || esVendedor() ? '' : `<button type="button" class="btn-mini" data-act="anular" data-id="${esc(v.id)}">Anular</button>`}</div></summary>
       ${v.items.map(i => `<div class="lin"><span>${cantidad(i.q)} × ${esc(i.c)} <small class="muted">${esc(i.d)}</small></span><span>${fm(i.q * i.pu)}</span></div>`).join('')}
@@ -544,6 +561,7 @@ function renderVentas() {
 function renderBadge() {
   const n = S.ventas.filter(v => !v.anulada && !v.exportada).length;
   const b = $('#badgeVentas'); b.hidden = !n; b.textContent = n;
+  renderBadgeCuentas();
 }
 async function anularVenta(id) {
   const v = S.ventas.find(x => x.id === id); if (!v || v.anulada || esVendedor()) return;
@@ -561,6 +579,241 @@ function quitarVenta(v) {
       items: v.items.map(i => ({ c: i.c, q: i.q })) });
   }
   S.ventas = S.ventas.filter(x => x !== v);
+}
+
+/* ================= cuentas corrientes ================= */
+// Una cuenta = cliente + circuito. Los productos se van cargando en distintos dias (descuentan stock al cargarse).
+// "Finalizar" muestra un ticket del estado de la cuenta; "Cerrar" la convierte en una venta (remito, condicion Cta Cte)
+// que sale en el mismo circuito de exportacion que las demas ventas.
+const cuentaSel = () => S.cuentas.find(c => c.id === S.ctaSel) || null;
+const totalCuenta = c => redondeo(c.items.reduce((a, x) => a + x.q * x.pu, 0));
+const claveCta = s => norm(s).trim().replace(/\s+/g, ' ');
+const porFecha = items => [...items].sort((a, b) => String(a.f).localeCompare(String(b.f)));
+
+function renderBadgeCuentas() {
+  const b = $('#badgeCuentas'); if (!b) return;
+  b.hidden = !S.cuentas.length; b.textContent = S.cuentas.length;
+}
+
+function renderCuentas() {
+  let c = cuentaSel();
+  if (S.ctaSel && !c) S.ctaSel = null;
+  $('#ctaLista').hidden = !!c; $('#ctaDetalle').hidden = !c;
+  $('#dlCircuitos').innerHTML = (S.cfg.circuitos || []).map(x => `<option value="${esc(x)}">`).join('');
+  if (!c) renderListaCuentas();
+  else {
+    $('#ctaTitulo').textContent = c.cliente;
+    $('#ctaSub').textContent = (c.circuito ? c.circuito + ' · ' : '') + 'abierta desde el ' + fechaCorta(c.creada);
+    renderCardCta(); renderLineasCta();
+  }
+  renderBadgeCuentas();
+}
+
+function renderListaCuentas() {
+  $('#ctaCount').textContent = S.cuentas.length ? `(${S.cuentas.length})` : '';
+  const el = $('#ctaItems');
+  if (!S.cuentas.length) { el.innerHTML = '<p class="vacio">No hay cuentas abiertas.</p>'; return; }
+  const orden = [...S.cuentas].sort((a, b) => String(b.actualizada || b.creada).localeCompare(String(a.actualizada || a.creada)));
+  el.innerHTML = orden.map(c => `<div class="item" data-act="cta-abrir" data-id="${esc(c.id)}">
+    <div class="t"><b>${esc(c.cliente)}</b><small class="sub">${c.circuito ? esc(c.circuito) + ' · ' : ''}${c.items.length} producto${c.items.length === 1 ? '' : 's'} · último movimiento ${fechaCorta(c.actualizada || c.creada)}</small></div>
+    <div class="r"><b>${fm(totalCuenta(c))}</b></div></div>`).join('');
+}
+
+async function crearCuenta() {
+  let cliente = $('#ctaCliente').value.trim();
+  const circuito = $('#ctaCircuito').value.trim();
+  if (!cliente) return toast('Escribí el nombre del cliente', 'bad');
+  const conocido = S.clientes.find(x => claveCta(x) === claveCta(cliente));
+  if (conocido) cliente = conocido;
+  let c = S.cuentas.find(x => claveCta(x.cliente) === claveCta(cliente) && claveCta(x.circuito) === claveCta(circuito));
+  if (c) toast('Esa cuenta ya estaba abierta: seguí cargando', 'ok');
+  else {
+    const ahora = new Date().toISOString();
+    c = { id: uid(), cliente, circuito, creada: ahora, actualizada: ahora, items: [] };
+    S.cuentas.push(c);
+    if (circuito && !(S.cfg.circuitos || []).some(x => claveCta(x) === claveCta(circuito))) S.cfg.circuitos = [...(S.cfg.circuitos || []), circuito];
+    await guardar('cuentas', 'cfg');
+  }
+  $('#ctaCliente').value = ''; $('#ctaCircuito').value = '';
+  S.ctaSel = c.id; S.ctaCurrent = null; S.ctaQty = 1;
+  renderCuentas(); window.scrollTo(0, 0);
+  if (matchMedia('(pointer:fine)').matches) $('#scanCta').focus();
+}
+
+function buscarCuenta(texto) {
+  const c = cuentaSel(); if (!c) return;
+  const t = String(texto || '').trim().replace(/^\*+|\*+$/g, '').toUpperCase();
+  if (!t) return;
+  const p = S.porBarras.get(t) || S.porCodigo.get(t);
+  if (!p) { S.ctaCurrent = null; renderCardCta(); beep(false); toast(`No se encontró "${t}"`, 'bad'); return; }
+  beep(true);
+  S.ctaCurrent = p; S.ctaQty = 1;
+  if (S.cfg.autoAgregar) agregarCuenta(p, 1); else renderCardCta();
+}
+
+function renderCardCta() {
+  const el = $('#cardCta'), p = S.ctaCurrent;
+  if (!p) { el.innerHTML = '<div class="card nada">Escaneá o buscá el producto que se lleva</div>'; return; }
+  const vend = esVendedor();
+  let precios;
+  if (vend) {
+    const v = precioDe(p, S.cfg.lista);
+    precios = `<div class="precio-unico ${v ? '' : 'sin'}"><small>${nombreLista(S.cfg.lista)}</small><b>${v ? fm(v) : 'Sin precio'}</b></div>`;
+  } else {
+    precios = LISTAS.map(l => {
+      const v = precioDe(p, l.k);
+      return `<button type="button" class="precio ${l.k === S.cfg.lista ? 'sel' : ''} ${v ? '' : 'sin'}" data-act="lista" data-l="${l.k}">
+        <small>${l.n}</small><b>${v ? fm(v) : 'Sin precio'}</b></button>`;
+    }).join('');
+  }
+  el.innerHTML = `<div class="card">
+    <div class="card-h">${imgProd(p, 'thumb-lg')}<div class="card-t"><div class="code">${esc(p.c)}</div><div class="desc">${esc(p.d)}</div>${ubicacion(p)}</div>${chipStock(p)}</div>
+    <div class="precios ${vend ? 'uno' : ''}">${precios}</div>
+    <div class="row">
+      <div class="stepper"><button type="button" data-act="cta-card-q" data-d="-1" aria-label="Menos">&minus;</button>
+        <input type="number" id="ctaCardQty" min="1" step="any" value="${S.ctaQty}" aria-label="Cantidad">
+        <button type="button" data-act="cta-card-q" data-d="1" aria-label="Más">+</button></div>
+      <button type="button" class="btn primary big" data-act="cta-agregar">Agregar a la cuenta</button>
+    </div></div>`;
+}
+
+function agregarCuenta(p, q) {
+  const c = cuentaSel(); if (!c) return;
+  q = Number(q) > 0 ? Number(q) : 1;
+  const l = S.cfg.lista, pu = precioDe(p, l), ahora = new Date().toISOString(), dia = fechaCorta(ahora);
+  const ex = c.items.find(x => x.c === p.c && !x.manual && x.lista === l && x.pu === pu && fechaCorta(x.f) === dia);
+  if (ex) ex.q = redondeo(ex.q + q);
+  else c.items.push({ id: uid(), c: p.c, d: p.d, q, lista: l, pu, manual: false, f: ahora });
+  c.actualizada = ahora;
+  calcularVendidos(); guardar('cuentas');
+  if (disponible(p.c) < 0) toast(`Stock insuficiente de ${p.c} (disponible ${cantidad(disponible(p.c))})`, 'bad');
+  else if (!pu) toast(`${p.c} no tiene precio en ${nombreLista(l)}: ingresalo en la cuenta`, 'bad');
+  else toast(`Agregado a la cuenta: ${p.c}`, 'ok');
+  S.ctaCurrent = null; S.ctaQty = 1;
+  renderCardCta(); renderLineasCta(); renderBadgeCuentas();
+  if (matchMedia('(pointer:fine)').matches) $('#scanCta').focus();
+}
+
+function renderLineasCta() {
+  const c = cuentaSel(); if (!c) return;
+  $('#ctaLinCount').textContent = c.items.length ? `(${c.items.length})` : '';
+  $('#ctaTotal').textContent = fm(totalCuenta(c));
+  const el = $('#ctaLineas');
+  if (!c.items.length) { el.innerHTML = '<p class="vacio">Todavía no cargaste productos en esta cuenta.</p>'; return; }
+  let dia = '', html = '';
+  for (const { x, i } of c.items.map((x, i) => ({ x, i })).sort((a, b) => String(b.x.f).localeCompare(String(a.x.f)))) {
+    const d = fechaCorta(x.f);
+    if (d !== dia) { dia = d; html += `<div class="cta-dia">${d}</div>`; }
+    html += `<div class="line">
+      <div class="l-info"><b>${esc(x.d)}</b><small>${esc(x.c)} · ${x.manual ? 'Precio manual' : esc(nombreLista(x.lista))}</small></div>
+      <div class="l-ctl">
+        <div class="stepper sm"><button type="button" data-act="cta-q" data-i="${i}" data-d="-1" aria-label="Menos">&minus;</button>
+          <input type="number" inputmode="decimal" min="0" step="any" value="${x.q}" data-f="cq" data-i="${i}" aria-label="Cantidad">
+          <button type="button" data-act="cta-q" data-i="${i}" data-d="1" aria-label="Más">+</button></div>
+        <label class="pu-wrap">$<input type="number" inputmode="decimal" min="0" step="any" value="${x.pu || ''}" placeholder="Precio"
+          data-f="cpu" data-i="${i}" class="${x.pu > 0 ? '' : 'falta'}" aria-label="Precio unitario"></label>
+      </div>
+      <div class="l-sub" id="csub-${i}">${fm(x.q * x.pu)}</div>
+      <button type="button" class="x" data-act="cta-del" data-i="${i}" aria-label="Quitar">&times;</button>
+    </div>`;
+  }
+  el.innerHTML = html;
+}
+
+let tGuardarCta;
+function cambioCuenta() {
+  const c = cuentaSel(); if (c) c.actualizada = new Date().toISOString();
+  calcularVendidos();
+  clearTimeout(tGuardarCta); tGuardarCta = setTimeout(() => guardar('cuentas'), 400);
+}
+
+function ticketCuenta(c) {
+  return {
+    titulo: 'CUENTA CORRIENTE', estadoCuenta: true, nro: 'CC', archivo: 'cuenta_' + norm(c.cliente).replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
+    fecha: new Date().toISOString(), cliente: c.cliente, circuito: c.circuito || '', vendedor: S.cfg.vendedor,
+    items: porFecha(c.items).map(x => ({ c: x.c, d: x.d, q: x.q, pu: x.pu, f: x.f })), total: totalCuenta(c)
+  };
+}
+
+function finalizarCuenta() {
+  const c = cuentaSel(); if (!c) return;
+  if (!c.items.length) return toast('La cuenta no tiene productos', 'bad');
+  clearTimeout(tGuardarCta); guardar('cuentas');
+  verTicket(ticketCuenta(c));
+  S.ctaSel = null; renderCuentas();
+}
+
+async function cerrarCuenta() {
+  const c = cuentaSel(); if (!c) return;
+  if (!c.items.length) return toast('La cuenta no tiene productos', 'bad');
+  if (c.items.some(x => !(x.q > 0))) return toast('Hay productos con cantidad 0', 'bad');
+  if (c.items.some(x => !(x.pu > 0))) return toast('Hay productos sin precio: ingresalo antes de cerrar', 'bad');
+  let vend = S.cfg.vendedor, cond = S.cfg.condiciones.includes('Cta Cte') ? 'Cta Cte' : S.cfg.condicion, medio = S.cfg.medio;
+  const sel = (id, titulo, lista, valor) => `<label>${titulo}<select id="${id}">${(lista.includes(valor) ? lista : [valor, ...lista])
+    .map(v => `<option ${v === valor ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>`;
+  const alCambiar = e => {
+    if (e.target.id === 'ctaVend') vend = e.target.value;
+    else if (e.target.id === 'ctaCond') cond = e.target.value;
+    else if (e.target.id === 'ctaMedio') medio = e.target.value;
+  };
+  const m = $('#modal'); m.addEventListener('change', alCambiar);
+  const ok = await modal({
+    titulo: 'Cerrar cuenta y hacer remito',
+    html: `<p><b>${esc(c.cliente)}</b>${c.circuito ? ' · ' + esc(c.circuito) : ''}<br>${c.items.length} producto${c.items.length === 1 ? '' : 's'} · <b>${fm(totalCuenta(c))}</b></p>
+      <p class="nota">Se genera el remito ${esc(S.cfg.prefijoRemito + S.cfg.siguienteRemito)} con todo lo cargado y la cuenta deja de estar abierta.</p>
+      <div class="form">${sel('ctaVend', 'Vendedor', S.cfg.vendedores, vend)}${sel('ctaCond', 'Condición', S.cfg.condiciones, cond)}${sel('ctaMedio', 'Medio de pago', S.cfg.mediosPago, medio)}</div>`,
+    botones: [{ t: 'Cancelar', v: false }, { t: 'Cerrar y hacer remito', v: true, cls: 'primary' }]
+  });
+  m.removeEventListener('change', alCambiar);
+  if (!ok) return;
+  const remito = S.cfg.siguienteRemito;
+  const venta = {
+    id: uid(), remito, nro: S.cfg.prefijoRemito + remito, fecha: new Date().toISOString(),
+    cliente: c.cliente, circuito: c.circuito || '', vendedor: vend, condicion: cond, medio,
+    items: porFecha(c.items).map(x => ({ c: x.c, d: x.d, q: x.q, pu: x.pu, lista: x.manual ? 'manual' : x.lista, f: x.f })),
+    total: totalCuenta(c), anulada: false, exportada: false
+  };
+  clearTimeout(tGuardarCta);
+  S.ventas.push(venta);
+  S.cfg.siguienteRemito = remito + 1;
+  S.cuentas = S.cuentas.filter(x => x !== c); S.ctaSel = null;
+  calcularVendidos();
+  await guardar('ventas', 'cfg', 'cuentas');
+  renderCuentas(); renderEstado(); renderBadge();
+  beep(true);
+  toast(`Cuenta cerrada · remito ${venta.nro} · ${fm(venta.total)}`, 'ok');
+  verTicket(venta);
+}
+
+async function editarCuenta() {
+  const c = cuentaSel(); if (!c) return;
+  let cli = c.cliente, cir = c.circuito || '';
+  const alEscribir = e => { if (e.target.id === 'ctaEdCli') cli = e.target.value; else if (e.target.id === 'ctaEdCir') cir = e.target.value; };
+  const m = $('#modal'); m.addEventListener('input', alEscribir);
+  const ok = await modal({
+    titulo: 'Cambiar cliente o circuito',
+    html: `<div class="form"><label>Cliente<input id="ctaEdCli" type="text" list="dlClientes" autocomplete="off" value="${esc(c.cliente)}"></label>
+      <label>Circuito<input id="ctaEdCir" type="text" list="dlCircuitos" autocomplete="off" value="${esc(c.circuito || '')}"></label></div>`,
+    botones: [{ t: 'Cancelar', v: false }, { t: 'Guardar', v: true, cls: 'primary' }]
+  });
+  m.removeEventListener('input', alEscribir);
+  if (!ok) return;
+  cli = cli.trim(); cir = cir.trim();
+  if (!cli) return toast('El cliente no puede quedar vacío', 'bad');
+  c.cliente = cli; c.circuito = cir;
+  if (cir && !(S.cfg.circuitos || []).some(x => claveCta(x) === claveCta(cir))) S.cfg.circuitos = [...(S.cfg.circuitos || []), cir];
+  await guardar('cuentas', 'cfg'); renderCuentas(); toast('Cuenta actualizada', 'ok');
+}
+
+async function borrarCuenta() {
+  const c = cuentaSel(); if (!c) return;
+  if (c.items.length && esVendedor()) return toast('Solo el administrador puede eliminar una cuenta con productos', 'bad');
+  const aviso = c.items.length ? `<p>Se descartan los ${c.items.length} productos cargados (${fm(totalCuenta(c))}) y vuelven al stock. No se genera ningún remito.</p>` : '';
+  if (!await confirmar('Eliminar cuenta', `<p>¿Eliminar la cuenta de <b>${esc(c.cliente)}</b>${c.circuito ? ' (' + esc(c.circuito) + ')' : ''}?</p>${aviso}`, 'Eliminar', 'danger')) return;
+  clearTimeout(tGuardarCta);
+  S.cuentas = S.cuentas.filter(x => x !== c); S.ctaSel = null;
+  calcularVendidos(); await guardar('cuentas');
+  renderCuentas(); toast('Cuenta eliminada');
 }
 
 /* ================= ingreso de mercaderia ================= */
@@ -813,13 +1066,13 @@ async function exportar(soloPendientes) {
   const sal = [], lib = [];
   for (const v of vs) {
     const f = fechaCorta(v.fecha);
-    for (const it of v.items) sal.push([v.nro, f, dec(it.q), it.c, v.cliente, v.vendedor, dec(it.pu), it.lista === 'manual' ? 'Manual' : nombreLista(it.lista)]);
-    lib.push([v.remito, f, v.cliente, dec(v.total), v.vendedor, v.condicion, v.medio]);
+    for (const it of v.items) sal.push([v.nro, f, dec(it.q), it.c, v.cliente, v.vendedor, dec(it.pu), it.lista === 'manual' ? 'Manual' : nombreLista(it.lista), v.circuito || '']);
+    lib.push([v.remito, f, v.cliente, dec(v.total), v.vendedor, v.condicion, v.medio, v.circuito || '']);
   }
   const s = sello();
   const archivos = [
-    { nombre: `salidas_${s}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Fecha', 'Cantidad', 'Codigo Producto', 'Cliente', 'Vendedor', 'Precio Unitario', 'Lista'], sal) },
-    { nombre: `libroventas_${s}.csv`, tipo: 'text/csv', texto: csv(['REMITO', 'FECHA', 'CLIENTE', 'IMPORTE', 'vendedor', 'Condicion de Venta', 'MEDIO PAGO'], lib) }
+    { nombre: `salidas_${s}.csv`, tipo: 'text/csv', texto: csv(['Nro. Documento', 'Fecha', 'Cantidad', 'Codigo Producto', 'Cliente', 'Vendedor', 'Precio Unitario', 'Lista', 'Circuito'], sal) },
+    { nombre: `libroventas_${s}.csv`, tipo: 'text/csv', texto: csv(['REMITO', 'FECHA', 'CLIENTE', 'IMPORTE', 'vendedor', 'Condicion de Venta', 'MEDIO PAGO', 'Circuito'], lib) }
   ];
   // Un ticket (imagen JPG) por cada venta, todos juntos en un solo ZIP (varios archivos sueltos pueden perderse al guardar).
   // La macro del Excel abre el ZIP y copia los tickets a la carpeta Tickets de la PC.
@@ -841,7 +1094,7 @@ async function exportar(soloPendientes) {
 }
 
 async function respaldo() {
-  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, bajas: S.bajas, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
+  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, bajas: S.bajas, cuentas: S.cuentas, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
   const lim = obj.productos.map(({ _q, ...p }) => p);
   obj.productos = lim;
   if (await entregar([{ nombre: `respaldo_rk_${sello()}.json`, tipo: 'application/json', texto: JSON.stringify(obj) }])) toast('Respaldo creado', 'ok');
@@ -859,6 +1112,7 @@ async function importar(obj) {
     if (!await confirmar('Restaurar respaldo', '<p>Se reemplazan todos los datos y ventas de este dispositivo por los del respaldo.</p>', 'Restaurar', 'danger')) return;
     S.productos = obj.productos || []; S.clientes = obj.clientes || []; S.ventas = obj.ventas || []; S.meta = obj.meta || null;
     S.ingresos = obj.ingresos || []; S.bajas = obj.bajas || []; S.proveedores = obj.proveedores || [];
+    S.cuentas = obj.cuentas || []; S.ctaSel = null;
     Object.assign(S.cfg, obj.cfg || {});
   } else if (obj && Array.isArray(obj.productos) && obj.productos.length) {
     let mantener = false;
@@ -889,7 +1143,7 @@ async function importar(obj) {
   }
   indexar(); calcularVendidos();
   S.cart = []; S.current = null; S.ingCart = []; S.ingCurrent = null;
-  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'bajas', 'proveedores', 'meta', 'cfg');
+  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'bajas', 'cuentas', 'proveedores', 'meta', 'cfg');
   poblarFormulario(); renderTodo();
   toast(`Datos cargados: ${S.productos.length} productos`, 'ok');
 }
@@ -932,6 +1186,7 @@ function renderEstado() {
 function renderTodo() {
   $('#sinDatos').hidden = S.productos.length > 0;
   renderEstado(); renderBadge(); renderListaSel(); renderCard(); renderCart(); renderSeguridad();
+  if (S.vista === 'cuentas') renderCuentas();
   if (S.vista === 'productos') renderProductos();
   if (S.vista === 'ventas') renderVentas();
   if (S.vista === 'ingreso') renderIngreso();
@@ -1206,6 +1461,11 @@ function bind() {
   $('#scanIng').addEventListener('input', () => programarSug('ingreso'));
   $('#scan').addEventListener('input', () => programarSug('venta'));
   $('#btnCamIng').addEventListener('click', abrirCamara);
+  $('#scanCtaForm').addEventListener('submit', e => { e.preventDefault(); enviarBusqueda('cuenta'); });
+  $('#scanCta').addEventListener('input', () => programarSug('cuenta'));
+  $('#btnCamCta').addEventListener('click', abrirCamara);
+  $('#btnCtaCrear').addEventListener('click', crearCuenta);
+  for (const id of ['#ctaCliente', '#ctaCircuito']) $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); crearCuenta(); } });
   $('#btnConfirmarIng').addEventListener('click', confirmarIngreso);
   $('#btnLimpiarIng').addEventListener('click', async () => {
     if (S.ingCart.length && !await confirmar('Limpiar ingreso', '<p>Se descartan los productos del ingreso actual.</p>', 'Limpiar', 'danger')) return;
@@ -1292,6 +1552,21 @@ function bind() {
     else if (a === 'ing-del') { S.ingCart.splice(i, 1); renderLineasIng(); }
     else if (a === 'ing-anular') anularIngreso(b.dataset.id);
     else if (a === 'exportar-ing') exportarIngresos(b.dataset.p === '1');
+    else if (a === 'cta-abrir') { S.ctaSel = b.dataset.id; S.ctaCurrent = null; S.ctaQty = 1; renderCuentas(); window.scrollTo(0, 0); }
+    else if (a === 'cta-volver') { clearTimeout(tGuardarCta); guardar('cuentas'); S.ctaSel = null; renderCuentas(); }
+    else if (a === 'cta-card-q') { S.ctaQty = Math.max(1, redondeo((Number($('#ctaCardQty').value) || 1) + Number(b.dataset.d))); $('#ctaCardQty').value = S.ctaQty; }
+    else if (a === 'cta-agregar') { if (S.ctaCurrent) agregarCuenta(S.ctaCurrent, Number($('#ctaCardQty').value) || 1); }
+    else if (a === 'cta-q') {
+      const c = cuentaSel(), x = c && c.items[i]; if (!x) return;
+      x.q = redondeo(x.q + Number(b.dataset.d));
+      if (x.q <= 0) c.items.splice(i, 1);
+      cambioCuenta(); renderLineasCta(); renderCardCta();
+    }
+    else if (a === 'cta-del') { const c = cuentaSel(); if (!c || !c.items[i]) return; c.items.splice(i, 1); cambioCuenta(); renderLineasCta(); renderCardCta(); }
+    else if (a === 'cta-ticket') finalizarCuenta();
+    else if (a === 'cta-cerrar') cerrarCuenta();
+    else if (a === 'cta-editar') editarCuenta();
+    else if (a === 'cta-borrar') borrarCuenta();
   });
 
   document.addEventListener('input', e => {
@@ -1299,6 +1574,16 @@ function bind() {
     if (t.dataset.f === 'iq') {
       const g = S.ingCart[+t.dataset.i], n = parseFloat(String(t.value).replace(',', '.'));
       if (g) g.q = isNaN(n) || n < 0 ? 0 : n;
+      return;
+    }
+    if (t.dataset.f === 'cq' || t.dataset.f === 'cpu') {
+      const c = cuentaSel(), x = c && c.items[+t.dataset.i], n = parseFloat(String(t.value).replace(',', '.'));
+      if (!x) return;
+      if (t.dataset.f === 'cq') x.q = isNaN(n) || n < 0 ? 0 : n;
+      else { x.pu = isNaN(n) || n < 0 ? 0 : n; x.manual = true; t.classList.toggle('falta', !(x.pu > 0)); }
+      const sub = $('#csub-' + t.dataset.i); if (sub) sub.textContent = fm(x.q * x.pu);
+      $('#ctaTotal').textContent = fm(totalCuenta(c));
+      cambioCuenta();
       return;
     }
     const x = S.cart[+t.dataset.i]; if (!x) return;
@@ -1345,9 +1630,10 @@ async function buscarActualizacion(forzar) {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes, cuentas] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas'].map(k => DB.get(k)));
   if (imagenes) S.imagenes = imagenes;
+  if (cuentas) S.cuentas = cuentas;
   if (ingresos) S.ingresos = ingresos;
   if (bajas) S.bajas = bajas;
   if (proveedores) S.proveedores = proveedores;
