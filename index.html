@@ -202,29 +202,41 @@
   <!-- ===================== GASTOS ===================== -->
   <section id="v-gastos" class="vista" hidden>
     <div class="panel form">
-      <h2 id="gTitulo">Nuevo gasto</h2>
+      <h2 id="gTitulo">Nueva compra o gasto</h2>
       <div class="grid3">
-        <label>Fecha <input id="gFecha" type="date"></label>
-        <label>Importe <input id="gMonto" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
+        <label>Fecha de compra <input id="gFecha" type="date"></label>
+        <label>Nº de remito o factura <input id="gRemito" type="text" autocomplete="off" placeholder="El del proveedor"></label>
       </div>
-      <label>Total del gasto (solo si lo pagás en partes)
-        <input id="gTotal" type="text" inputmode="decimal" autocomplete="off" placeholder="Dejalo vacío si pagás todo junto">
-      </label>
-      <p id="gInfoRef" class="nota" hidden></p>
+      <div class="grid3">
+        <label>Importe total <input id="gMonto" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
+        <label>Fecha de vencimiento <input id="gVence" type="date"></label>
+      </div>
       <label>Categoría
-        <input id="gCategoria" type="text" list="dlCategorias" autocomplete="off" placeholder="Ej: Combustible">
+        <input id="gCategoria" type="text" list="dlCategorias" autocomplete="off" placeholder="Ej: Flete, Combustible (si no, queda Varios)">
         <datalist id="dlCategorias"></datalist>
       </label>
-      <label>Detalle (opcional) <input id="gDetalle" type="text" autocomplete="off" placeholder="Ej: nafta camioneta"></label>
-      <div class="grid3">
-        <label>Medio de pago <select id="gMedio"></select></label>
-        <label>Pagó <select id="gPago"></select></label>
+      <label>Detalle <input id="gDetalle" type="text" autocomplete="off" placeholder="Ej: repuestos de Zárate"></label>
+      <div id="gBloquePago">
+        <h3 class="sub-t">Pago (dejalo vacío si todavía no pagaste)</h3>
+        <div class="grid3">
+          <label>Fecha de pago <input id="gPagoFecha" type="date"></label>
+          <label>Importe pagado <input id="gPagoMonto" type="text" inputmode="decimal" autocomplete="off" placeholder="Si lo dejás vacío: todo"></label>
+        </div>
+        <label>Método de pago <select id="gPagoMedio"></select></label>
       </div>
-      <label>Circuito (opcional) <input id="gCircuito" type="text" list="dlCircuitos" autocomplete="off" placeholder="Dónde se hizo el gasto"></label>
+      <div class="grid3">
+        <label>Responsable <select id="gQuien"></select></label>
+        <label>Circuito (opcional) <input id="gCircuito" type="text" list="dlCircuitos" autocomplete="off" placeholder="Dónde se hizo"></label>
+      </div>
       <div class="row">
-        <button type="button" id="btnGastoGuardar" class="btn primary big">GUARDAR GASTO</button>
+        <button type="button" id="btnGastoGuardar" class="btn primary big">GUARDAR</button>
         <button type="button" id="btnGastoCancelar" class="btn" hidden>Cancelar</button>
       </div>
+    </div>
+
+    <div class="panel" id="gSaldosPanel" hidden>
+      <h2>Pendientes de pago</h2>
+      <div id="gSaldos"></div>
     </div>
 
     <div class="panel">
@@ -243,16 +255,12 @@
         <button type="button" class="btn primary" data-act="exportar-gastos" data-p="1">Exportar pendientes</button>
         <button type="button" class="btn" data-act="exportar-gastos" data-p="0">Exportar todos</button>
       </div>
-      <p class="nota">Genera un CSV (gastos_...) para pasar al Excel con la macro de importación. Si exportás uno ya cargado, la macro lo omite.</p>
-    </div>
-    <div class="panel" id="gSaldosPanel" hidden>
-      <h2>Pagos pendientes</h2>
-      <div id="gSaldos"></div>
+      <p class="nota">Genera un CSV (gastos_...) para pasar al Excel con la macro. Una fila por compra. Si una compra ya está en el Excel y le registraste pagos nuevos, la macro actualiza sus pagos sin tocar lo demás.</p>
     </div>
     <div id="listaGastos"></div>
   </section>
 
-  <!-- ===================== DATOS ===================== -->
+<!-- ===================== DATOS ===================== -->
   <section id="v-datos" class="vista" hidden>
     <div class="panel">
       <h2>Datos del sistema</h2>

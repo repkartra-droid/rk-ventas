@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '25';
+const VERSION_APP = '26';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -66,7 +66,7 @@ const S = {
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
   ingresos: [], bajas: [], proveedores: [], imagenes: {}, ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
   cuentas: [], ctaSel: null, ctaCurrent: null, ctaQty: 1,
-  gastos: [], gEdit: null, gRef: null, gPeriodo: 'mes',
+  gastos: [], gEdit: null, gPeriodo: 'mes',
   pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
@@ -822,13 +822,14 @@ async function borrarCuenta() {
 }
 
 /* ================= gastos ================= */
-// Un gasto = fecha + categoria + importe (+ detalle, medio de pago, quien pago y circuito). Se guardan en este dispositivo y se
-// exportan a un CSV (gastos_...) que la macro del Excel agrega a la hoja Gastos. Cada gasto tiene un numero propio (nro)
-// con el que la macro reconoce los que ya cargo, asi que exportar de nuevo no duplica nada.
-// Pagos parciales: cada pago es una fila (con su fecha). Las filas que comparten "ref" son pagos de un mismo gasto cuyo
-// total es "total"; el saldo es total menos lo pagado. La ref es el nro del primer pago.
+// Una compra/gasto = fecha de compra + nº de remito + categoria + detalle + importe total + vencimiento (+ circuito, responsable).
+// Se le van registrando pagos (cada uno con su fecha, importe y metodo de pago): el saldo es importe menos lo pagado.
+// Se guardan en este dispositivo y se exportan a un CSV (gastos_...) que la macro del Excel agrega a la hoja Gastos
+// (una fila por compra). El nro (G...) es el numero propio con el que la macro reconoce las compras ya cargadas.
+// "sync" = el Excel ya tiene la compra con sus pagos actuales; cualquier cambio lo vuelve a poner en false.
 const CATEGORIAS_GASTO = ['Combustible', 'Flete', 'Peajes', 'Comida', 'Alquiler', 'Sueldos', 'Impuestos', 'Servicios', 'Mantenimiento', 'Varios'];
 const mesISO = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+const numGasto = s => parseFloat(String(s ?? '').trim().replace(',', '.'));
 const categoriasGasto = () => {
   const m = new Map();
   for (const c of [...CATEGORIAS_GASTO, ...(S.cfg.categoriasGasto || [])]) m.set(claveCta(c), c);
@@ -839,175 +840,229 @@ function nroGasto() {
   do { n = 'G' + sello().replace('_', '') + Math.random().toString(36).slice(2, 5).toUpperCase(); } while (S.gastos.some(g => g.nro === n));
   return n;
 }
-function enPeriodo(g, p) {
+function enPeriodo(fecha, p) {
+  if (!fecha) return false;
   if (p === 'todo') return true;
-  if (p === 'hoy') return g.fecha === hoyISO();
-  if (p === 'sem') { const d = new Date(); d.setDate(d.getDate() - 6); return g.fecha >= `${mesISO(d)}-${pad(d.getDate())}`; }
-  if (p === 'mes') return g.fecha.slice(0, 7) === mesISO(new Date());
-  if (p === 'mesant') { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return g.fecha.slice(0, 7) === mesISO(d); }
+  if (p === 'hoy') return fecha === hoyISO();
+  if (p === 'sem') { const d = new Date(); d.setDate(d.getDate() - 6); return fecha >= `${mesISO(d)}-${pad(d.getDate())}`; }
+  if (p === 'mes') return fecha.slice(0, 7) === mesISO(new Date());
+  if (p === 'mesant') { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return fecha.slice(0, 7) === mesISO(d); }
   return true;
 }
-const sumarPor = (lista, clave) => {
+const sumarPares = pares => {
   const m = new Map();
-  for (const g of lista) m.set(g[clave] || 'Sin dato', redondeo((m.get(g[clave] || 'Sin dato') || 0) + g.monto));
+  for (const [k, v] of pares) m.set(k || 'Sin dato', redondeo((m.get(k || 'Sin dato') || 0) + v));
   return [...m.entries()].sort((a, b) => b[1] - a[1]);
 };
+const pagadoDe = g => redondeo((g.pagos || []).reduce((a, p) => a + p.monto, 0));
+const saldoDe = g => Math.max(0, redondeo(g.monto - pagadoDe(g)));
+const diasA = iso => Math.round((new Date(iso + 'T00:00:00') - new Date(hoyISO() + 'T00:00:00')) / 86400000);
 const ordenGasto = (a, b) => b.fecha.localeCompare(a.fecha) || String(b.creado).localeCompare(String(a.creado));
-const pagadoDe = ref => redondeo(S.gastos.filter(x => x.ref === ref).reduce((a, x) => a + x.monto, 0));
-const saldoDe = g => (g && g.ref && g.total > 0 ? redondeo(g.total - pagadoDe(g.ref)) : 0);
-// Un gasto (el pago mas reciente) por cada gasto en partes que todavia tiene saldo.
-function gastosConSaldo() {
-  const vistos = new Set(), res = [];
-  for (const g of [...S.gastos].sort(ordenGasto)) {
-    if (!g.ref || vistos.has(g.ref)) continue;
-    vistos.add(g.ref);
-    if (saldoDe(g) > 0.005) res.push(g);
+function estadoGasto(g) {
+  if (saldoDe(g) <= 0.005) return { k: 'ok', t: 'Pagada' };
+  if (g.vence) {
+    const d = diasA(g.vence);
+    if (d < 0) return { k: 'bad', t: `Vencida hace ${-d} día${d === -1 ? '' : 's'}` };
+    if (d === 0) return { k: 'warn', t: 'Vence hoy' };
+    if (d <= 7) return { k: 'warn', t: `Vence en ${d} día${d === 1 ? '' : 's'}` };
   }
-  return res;
+  return { k: '', t: pagadoDe(g) > 0 ? 'Pago parcial' : 'Pendiente' };
+}
+// Version anterior: cada pago era un gasto aparte (los parciales se agrupaban por "ref"). Se pasan al formato de compra con pagos.
+function migrarGastos() {
+  if (!S.gastos.some(g => !Array.isArray(g.pagos))) return false;
+  const nuevos = [], grupos = new Map();
+  for (const g of S.gastos) {
+    if (Array.isArray(g.pagos)) { nuevos.push(g); continue; }
+    const pago = { id: uid(), fecha: g.fecha, monto: g.monto, medio: g.medio };
+    const base = { id: g.id, nro: g.nro, creado: g.creado, fecha: g.fecha, remito: '', categoria: g.categoria, detalle: g.detalle || '', vence: '', circuito: g.circuito || '', pago: g.pago, sync: false };
+    if (g.ref && g.total > 0) {
+      let c = grupos.get(g.ref);
+      if (!c) { c = { ...base, nro: g.ref, monto: g.total, pagos: [] }; grupos.set(g.ref, c); nuevos.push(c); }
+      c.pagos.push(pago); if (g.fecha < c.fecha) c.fecha = g.fecha;
+    } else nuevos.push({ ...base, monto: g.monto, pagos: [pago] });
+  }
+  S.gastos = nuevos;
+  return true;
 }
 
 function renderGastos() {
   if (esVendedor()) return;
   $('#dlCategorias').innerHTML = categoriasGasto().map(c => `<option value="${esc(c)}">`).join('');
-  opciones($('#gMedio'), S.cfg.mediosPago, $('#gMedio').value || S.cfg.medio);
-  opciones($('#gPago'), S.cfg.vendedores, $('#gPago').value || S.cfg.vendedor);
+  opciones($('#gPagoMedio'), S.cfg.mediosPago, $('#gPagoMedio').value || S.cfg.medio);
+  opciones($('#gQuien'), S.cfg.vendedores, $('#gQuien').value || S.cfg.vendedor);
   $('#dlCircuitos').innerHTML = (S.cfg.circuitos || []).map(x => `<option value="${esc(x)}">`).join('');
   if (!$('#gFecha').value) $('#gFecha').value = hoyISO();
   $('#gPeriodo').value = S.gPeriodo;
   const edit = !!S.gEdit;
-  const gEd = edit ? S.gastos.find(x => x.id === S.gEdit) : null;
-  const refForm = S.gRef || (gEd && gEd.ref) || null;
-  $('#gTitulo').textContent = edit ? 'Editar gasto' : (S.gRef ? 'Nuevo pago parcial' : 'Nuevo gasto');
-  $('#btnGastoGuardar').textContent = edit ? 'GUARDAR CAMBIOS' : (S.gRef ? 'GUARDAR PAGO' : 'GUARDAR GASTO');
-  $('#btnGastoCancelar').hidden = !(edit || S.gRef);
-  const info = $('#gInfoRef'), rep = refForm ? S.gastos.find(x => x.ref === refForm) : null;
-  info.hidden = !rep;
-  if (rep) info.textContent = `Gasto en partes: pagado ${fm(pagadoDe(refForm))} de ${fm(rep.total)}${saldoDe(rep) > 0.005 ? ' · falta ' + fm(saldoDe(rep)) : ' · completo'}`;
+  $('#gTitulo').textContent = edit ? 'Editar compra o gasto' : 'Nueva compra o gasto';
+  $('#btnGastoGuardar').textContent = edit ? 'GUARDAR CAMBIOS' : 'GUARDAR';
+  $('#btnGastoCancelar').hidden = !edit;
+  $('#gBloquePago').hidden = edit;
 
-  const lista = S.gastos.filter(g => enPeriodo(g, S.gPeriodo));
-  const total = redondeo(lista.reduce((a, g) => a + g.monto, 0));
-  const pend = S.gastos.filter(g => !g.exportado).length;
+  // resumen del periodo: compras por fecha de compra, pagos por fecha de pago
+  const compras = S.gastos.filter(g => enPeriodo(g.fecha, S.gPeriodo));
+  const pagosPer = S.gastos.flatMap(g => (g.pagos || []).filter(p => enPeriodo(p.fecha, S.gPeriodo)).map(p => ({ ...p, categoria: g.categoria })));
   const fila = ([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${fm(v)}</b></div>`;
+  const pendientes = S.gastos.filter(g => saldoDe(g) > 0.005);
+  const debe = redondeo(pendientes.reduce((a, g) => a + saldoDe(g), 0));
+  const vencido = redondeo(pendientes.filter(g => g.vence && diasA(g.vence) < 0).reduce((a, g) => a + saldoDe(g), 0));
+  const sinSync = S.gastos.filter(g => !g.sync).length;
   $('#gResumen').innerHTML = `
-    <div class="kv"><span>Pagos en el período</span><b>${lista.length}</b></div>
-    <div class="total"><span>Total pagado</span><b>${fm(total)}</b></div>`
-    + (lista.length ? `<h3 class="sub-t">Por categoría</h3>${sumarPor(lista, 'categoria').map(fila).join('')}
-      <h3 class="sub-t">Por medio de pago</h3>${sumarPor(lista, 'medio').map(fila).join('')}` : '')
-    + `<div class="kv"><span>Pendientes de exportar al Excel</span><b>${pend}</b></div>`;
+    <div class="kv"><span>Compras en el período (${compras.length})</span><b>${fm(redondeo(compras.reduce((a, g) => a + g.monto, 0)))}</b></div>
+    <div class="total"><span>Pagado en el período</span><b>${fm(redondeo(pagosPer.reduce((a, p) => a + p.monto, 0)))}</b></div>`
+    + (compras.length ? `<h3 class="sub-t">Compras por categoría</h3>${sumarPares(compras.map(g => [g.categoria, g.monto])).map(fila).join('')}` : '')
+    + (pagosPer.length ? `<h3 class="sub-t">Pagado por método</h3>${sumarPares(pagosPer.map(p => [p.medio, p.monto])).map(fila).join('')}` : '')
+    + `<div class="kv"><span>Pendientes de pasar al Excel</span><b>${sinSync}</b></div>`;
 
-  const sal = gastosConSaldo();
+  // pendientes de pago (todas las fechas), primero los que vencen antes
+  const sal = [...pendientes].sort((a, b) => (a.vence || '9999').localeCompare(b.vence || '9999') || a.fecha.localeCompare(b.fecha));
   $('#gSaldosPanel').hidden = !sal.length;
-  $('#gSaldos').innerHTML = sal.map(g => `
-    <div class="item"><div class="t"><b>${esc(g.categoria)}${g.detalle ? ' · ' + esc(g.detalle) : ''}</b><small>Pagado ${fm(pagadoDe(g.ref))} de ${fm(g.total)}</small></div>
-      <div class="r"><b>Falta ${fm(saldoDe(g))}</b><button type="button" class="btn-mini ok" data-act="gasto-pago" data-id="${esc(g.id)}">Agregar pago</button></div></div>`).join('')
-    + `<div class="kv"><span>Total que falta pagar</span><b>${fm(redondeo(sal.reduce((a, g) => a + saldoDe(g), 0)))}</b></div>`;
+  $('#gSaldos').innerHTML = sal.map(g => {
+    const e = estadoGasto(g);
+    return `<div class="item"><div class="t"><b>${esc(g.categoria)}${g.detalle ? ' · ' + esc(g.detalle) : ''}</b>
+      <small>${g.remito ? 'Remito ' + esc(g.remito) + ' · ' : ''}${g.vence ? 'vence ' + fechaDeISO(g.vence) : 'sin vencimiento'}${pagadoDe(g) > 0 ? ' · pagado ' + fm(pagadoDe(g)) : ''}</small>
+      <span class="chip ${e.k}">${esc(e.t)}</span></div>
+      <div class="r"><b>Falta ${fm(saldoDe(g))}</b><button type="button" class="btn-mini ok" data-act="gasto-pago" data-id="${esc(g.id)}">Registrar pago</button></div></div>`;
+  }).join('')
+    + `<div class="kv"><span>Total adeudado</span><b>${fm(debe)}</b></div>`
+    + (vencido > 0 ? `<div class="kv"><span>De eso, vencido</span><b>${fm(vencido)}</b></div>` : '');
 
   const el = $('#listaGastos');
-  if (!S.gastos.length) { el.innerHTML = '<p class="vacio">Todavía no cargaste gastos.</p>'; return; }
-  if (!lista.length) { el.innerHTML = '<p class="vacio">No hay gastos en este período.</p>'; return; }
-  el.innerHTML = [...lista].sort(ordenGasto).map(g => {
-    const s = saldoDe(g);
-    const parcial = g.ref && g.total > 0 ? `<br><small class="muted">Pago parcial · pagado ${fm(pagadoDe(g.ref))} de ${fm(g.total)} · ${s > 0.005 ? 'falta ' + fm(s) : 'completo'}</small>` : '';
+  if (!S.gastos.length) { el.innerHTML = '<p class="vacio">Todavía no cargaste compras ni gastos.</p>'; return; }
+  if (!compras.length) { el.innerHTML = '<p class="vacio">No hay compras en este período.</p>'; return; }
+  el.innerHTML = [...compras].sort(ordenGasto).map(g => {
+    const e = estadoGasto(g), s = saldoDe(g);
+    const pagos = (g.pagos || []).map(p => `<div class="lin"><span>${fechaDeISO(p.fecha)} · ${esc(p.medio)}</span><span>${fm(p.monto)} <button type="button" class="btn-mini" data-act="gasto-quitar" data-id="${esc(g.id)}" data-p="${esc(p.id)}">Quitar</button></span></div>`).join('');
     return `
     <details class="venta">
-      <summary><div><b>${esc(g.categoria)}</b>${g.detalle ? ' · ' + esc(g.detalle) : ''}<br><small class="muted">${fechaDeISO(g.fecha)} · ${esc(g.pago)} · ${esc(g.medio)}${g.circuito ? ' · ' + esc(g.circuito) : ''}${g.exportado ? ' · exportado' : ''}</small>${parcial}</div>
+      <summary><div><b>${esc(g.categoria)}</b>${g.detalle ? ' · ' + esc(g.detalle) : ''}<br><small class="muted">Compra ${fechaDeISO(g.fecha)}${g.remito ? ' · Remito ' + esc(g.remito) : ''}${g.vence ? ' · vence ' + fechaDeISO(g.vence) : ''}${g.circuito ? ' · ' + esc(g.circuito) : ''}${g.sync ? ' · en el Excel' : ''}</small><br>
+        <span class="chip ${e.k}">${esc(e.t)}</span>${s > 0.005 && pagadoDe(g) > 0 ? ` <small class="muted">pagado ${fm(pagadoDe(g))} · falta ${fm(s)}</small>` : ''}</div>
         <div class="s-der"><b>${fm(g.monto)}</b></div></summary>
+      ${pagos || '<p class="nota">Sin pagos registrados.</p>'}
       <div class="acc">
-        ${s > 0.005 ? `<button type="button" class="btn primary" data-act="gasto-pago" data-id="${esc(g.id)}">Agregar pago</button>` : ''}
-        ${g.exportado ? '' : `<button type="button" class="btn" data-act="gasto-editar" data-id="${esc(g.id)}">Editar</button>`}
+        ${s > 0.005 ? `<button type="button" class="btn primary" data-act="gasto-pago" data-id="${esc(g.id)}">Registrar pago</button>` : ''}
+        <button type="button" class="btn" data-act="gasto-editar" data-id="${esc(g.id)}">Editar</button>
         <button type="button" class="btn danger" data-act="gasto-borrar" data-id="${esc(g.id)}">Eliminar</button></div>
     </details>`;
   }).join('');
 }
 
 function limpiarFormGasto() {
-  S.gEdit = null; S.gRef = null;
-  $('#gMonto').value = ''; $('#gCategoria').value = ''; $('#gDetalle').value = ''; $('#gTotal').value = '';
+  S.gEdit = null;
+  for (const id of ['gRemito', 'gMonto', 'gVence', 'gCategoria', 'gDetalle', 'gPagoFecha', 'gPagoMonto']) $('#' + id).value = '';
 }
 
 async function guardarGasto() {
   if (esVendedor()) return;
-  const categoria = $('#gCategoria').value.trim();
-  const monto = parseFloat(String($('#gMonto').value).trim().replace(',', '.'));
-  if (!categoria) { toast('Escribí o elegí la categoría', 'bad'); return $('#gCategoria').focus(); }
+  const monto = numGasto($('#gMonto').value);
   if (!(monto > 0)) { toast('Escribí el importe', 'bad'); return $('#gMonto').focus(); }
   const g0 = S.gEdit ? S.gastos.find(x => x.id === S.gEdit) : null;
-  const editando = !!(g0 && !g0.exportado);
-  const nro = editando ? g0.nro : nroGasto();
-
-  // Pago parcial: si hay total (o ya es parte de un gasto en partes) se agrupa por ref.
-  const totalTxt = String($('#gTotal').value).trim();
-  let ref = (g0 && g0.ref) || S.gRef || null, total = null;
-  if (totalTxt || ref) {
-    total = parseFloat(totalTxt.replace(',', '.'));
-    if (!(total > 0)) { toast('Escribí el total del gasto', 'bad'); return $('#gTotal').focus(); }
-    if (total + 0.005 < monto) { toast('El total no puede ser menor que el pago', 'bad'); return $('#gTotal').focus(); }
-    total = redondeo(total);
-    if (!ref && Math.abs(total - monto) < 0.005) total = null;   // pago completo: no hace falta agrupar
-    else if (!ref) ref = nro;
-  }
-  if (ref) {
-    const otros = S.gastos.filter(x => x.ref === ref && x !== (editando ? g0 : null)).reduce((a, x) => a + x.monto, 0);
-    if (otros + monto > total + 0.005) { toast(`Con este pago te pasás del total: faltan ${fm(redondeo(total - otros))}`, 'bad'); return $('#gMonto').focus(); }
-  }
-
   const datos = {
-    fecha: $('#gFecha').value || hoyISO(), categoria, detalle: $('#gDetalle').value.trim(), monto: redondeo(monto),
-    medio: $('#gMedio').value, pago: $('#gPago').value, circuito: $('#gCircuito').value.trim(), ref: ref || null, total: ref ? total : null
+    fecha: $('#gFecha').value || hoyISO(), remito: $('#gRemito').value.trim(), categoria: $('#gCategoria').value.trim() || 'Varios',
+    detalle: $('#gDetalle').value.trim(), monto: redondeo(monto), vence: $('#gVence').value || '',
+    circuito: $('#gCircuito').value.trim(), pago: $('#gQuien').value
   };
-  if (editando) Object.assign(g0, datos);
-  else S.gastos.push({ id: uid(), nro, creado: new Date().toISOString(), exportado: false, ...datos });
-  if (ref) S.gastos.filter(x => x.ref === ref).forEach(x => { x.total = total; });   // si cambio el total, vale para todos los pagos
-  if (!categoriasGasto().some(c => claveCta(c) === claveCta(categoria))) S.cfg.categoriasGasto = [...(S.cfg.categoriasGasto || []), categoria];
+  if (datos.vence && datos.vence < datos.fecha) { toast('El vencimiento es anterior a la fecha de compra', 'bad'); return $('#gVence').focus(); }
+  let avisoExcel = '';
+  if (g0) {
+    if (datos.monto + 0.005 < pagadoDe(g0)) { toast(`El importe no puede ser menor a lo ya pagado (${fm(pagadoDe(g0))})`, 'bad'); return $('#gMonto').focus(); }
+    avisoExcel = g0.sync ? ' · ya estaba en el Excel: corregí también esa fila' : '';
+    Object.assign(g0, datos); g0.sync = false;
+  } else {
+    const pagos = [], pf = $('#gPagoFecha').value, pmTxt = $('#gPagoMonto').value.trim();
+    if (pf || pmTxt) {
+      const pm = pmTxt ? numGasto(pmTxt) : datos.monto;
+      if (!(pm > 0)) { toast('Escribí el importe pagado', 'bad'); return $('#gPagoMonto').focus(); }
+      if (pm > datos.monto + 0.005) { toast('Lo pagado no puede ser más que el importe', 'bad'); return $('#gPagoMonto').focus(); }
+      pagos.push({ id: uid(), fecha: pf || hoyISO(), monto: redondeo(pm), medio: $('#gPagoMedio').value });
+    }
+    S.gastos.push({ id: uid(), nro: nroGasto(), creado: new Date().toISOString(), sync: false, pagos, ...datos });
+  }
+  if (!categoriasGasto().some(c => claveCta(c) === claveCta(datos.categoria))) S.cfg.categoriasGasto = [...(S.cfg.categoriasGasto || []), datos.categoria];
   if (datos.circuito && !(S.cfg.circuitos || []).some(x => claveCta(x) === claveCta(datos.circuito))) S.cfg.circuitos = [...(S.cfg.circuitos || []), datos.circuito];
   limpiarFormGasto();
   await guardar('gastos', 'cfg');
   renderGastos();
-  const falta = ref ? redondeo(total - pagadoDe(ref)) : 0;
-  toast((editando ? 'Gasto actualizado' : 'Gasto guardado') + (falta > 0.005 ? ` · falta ${fm(falta)}` : (ref ? ' · gasto completo' : '')), 'ok');
+  toast((g0 ? 'Cambios guardados' : 'Guardado') + avisoExcel, 'ok');
 }
 
 function editarGasto(id) {
-  const g = S.gastos.find(x => x.id === id); if (!g || g.exportado || esVendedor()) return;
-  S.gEdit = id; S.gRef = null;
-  $('#gFecha').value = g.fecha; $('#gMonto').value = String(g.monto).replace('.', ','); $('#gCategoria').value = g.categoria;
-  $('#gDetalle').value = g.detalle || ''; $('#gCircuito').value = g.circuito || ''; $('#gTotal').value = g.total ? String(g.total).replace('.', ',') : '';
+  const g = S.gastos.find(x => x.id === id); if (!g || esVendedor()) return;
+  S.gEdit = id;
+  $('#gFecha').value = g.fecha; $('#gRemito').value = g.remito || ''; $('#gMonto').value = String(g.monto).replace('.', ','); $('#gVence').value = g.vence || '';
+  $('#gCategoria').value = g.categoria; $('#gDetalle').value = g.detalle || ''; $('#gCircuito').value = g.circuito || '';
   renderGastos();
-  $('#gMedio').value = g.medio; $('#gPago').value = g.pago;
+  if (g.pago) $('#gQuien').value = g.pago;
   window.scrollTo(0, 0);
 }
 
-// Carga otro pago de un gasto en partes: copia categoria, detalle y total, y propone el saldo como importe.
-function agregarPago(id) {
-  const g = S.gastos.find(x => x.id === id); if (!g || !g.ref || esVendedor()) return;
-  limpiarFormGasto();
-  S.gRef = g.ref;
-  $('#gFecha').value = hoyISO(); $('#gCategoria').value = g.categoria; $('#gDetalle').value = g.detalle || ''; $('#gCircuito').value = g.circuito || '';
-  $('#gTotal').value = String(g.total).replace('.', ',');
-  $('#gMonto').value = String(Math.max(0, saldoDe(g))).replace('.', ',');
+// Dialogo para sumar un pago a una compra: fecha, importe (propone el saldo) y metodo.
+async function registrarPago(id) {
+  const g = S.gastos.find(x => x.id === id); if (!g || esVendedor()) return;
+  const saldo = saldoDe(g);
+  if (saldo <= 0.005) return toast('Esta compra ya está pagada');
+  let fecha = hoyISO(), monto = String(saldo).replace('.', ','), medio = S.cfg.medio;
+  const lista = S.cfg.mediosPago.includes(medio) ? S.cfg.mediosPago : [medio, ...S.cfg.mediosPago];
+  const alCambiar = e => {
+    if (e.target.id === 'pgFecha') fecha = e.target.value;
+    else if (e.target.id === 'pgMonto') monto = e.target.value;
+    else if (e.target.id === 'pgMedio') medio = e.target.value;
+  };
+  const m = $('#modal'); m.addEventListener('input', alCambiar); m.addEventListener('change', alCambiar);
+  const ok = await modal({
+    titulo: 'Registrar pago',
+    html: `<p><b>${esc(g.categoria)}</b>${g.detalle ? ' · ' + esc(g.detalle) : ''}<br>Importe ${fm(g.monto)} · pagado ${fm(pagadoDe(g))} · <b>falta ${fm(saldo)}</b></p>
+      <div class="form"><label>Fecha de pago <input id="pgFecha" type="date" value="${fecha}"></label>
+      <label>Importe que pagás <input id="pgMonto" type="text" inputmode="decimal" autocomplete="off" value="${esc(monto)}"></label>
+      <label>Método de pago <select id="pgMedio">${lista.map(v => `<option ${v === medio ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label></div>`,
+    botones: [{ t: 'Cancelar', v: false }, { t: 'Registrar pago', v: true, cls: 'primary' }]
+  });
+  m.removeEventListener('input', alCambiar); m.removeEventListener('change', alCambiar);
+  if (!ok) return;
+  const n = numGasto(monto);
+  if (!(n > 0)) return toast('Escribí el importe del pago', 'bad');
+  if (n > saldo + 0.005) return toast(`El pago no puede superar lo que falta (${fm(saldo)})`, 'bad');
+  (g.pagos = g.pagos || []).push({ id: uid(), fecha: fecha || hoyISO(), monto: redondeo(n), medio });
+  g.sync = false;
+  await guardar('gastos');
   renderGastos();
-  window.scrollTo(0, 0);
+  toast(saldoDe(g) > 0.005 ? `Pago registrado · falta ${fm(saldoDe(g))}` : 'Pago registrado · compra pagada', 'ok');
+}
+
+async function quitarPago(id, pid) {
+  const g = S.gastos.find(x => x.id === id), p = g && (g.pagos || []).find(x => x.id === pid); if (!p || esVendedor()) return;
+  if (!await confirmar('Quitar pago', `<p>Se quita el pago de ${fm(p.monto)} del ${fechaDeISO(p.fecha)} (${esc(p.medio)}).</p>${g.sync ? '<p>La compra ya estaba en el Excel: corregí también esa fila.</p>' : ''}`, 'Quitar', 'danger')) return;
+  g.pagos = g.pagos.filter(x => x !== p); g.sync = false;
+  await guardar('gastos');
+  renderGastos(); toast('Pago quitado');
 }
 
 async function borrarGasto(id) {
   const g = S.gastos.find(x => x.id === id); if (!g || esVendedor()) return;
-  const aviso = g.exportado ? '<p>Este gasto ya se había exportado: si ya lo cargaste en el Excel, borrá también esa fila a mano en la hoja Gastos.</p>' : '';
-  if (!await confirmar('Eliminar gasto', `<p>Se elimina <b>${esc(g.categoria)}</b> del ${fechaDeISO(g.fecha)} por ${fm(g.monto)}. No se puede deshacer.</p>${aviso}`, 'Eliminar', 'danger')) return;
+  const aviso = g.sync ? '<p>Esta compra ya estaba en el Excel: si querés sacarla, borrá también esa fila a mano en la hoja Gastos.</p>' : '';
+  if (!await confirmar('Eliminar compra', `<p>Se elimina <b>${esc(g.categoria)}</b> del ${fechaDeISO(g.fecha)} por ${fm(g.monto)} con sus pagos. No se puede deshacer.</p>${aviso}`, 'Eliminar', 'danger')) return;
   S.gastos = S.gastos.filter(x => x !== g);
   if (S.gEdit === id) limpiarFormGasto();
   await guardar('gastos');
-  renderGastos(); toast('Gasto eliminado');
+  renderGastos(); toast('Eliminado');
 }
 
+// Una fila por compra. Los pagos nuevos de una compra ya exportada actualizan su fila en el Excel (la macro no pisa lo que cargaste a mano).
 async function exportarGastos(soloPend) {
   if (esVendedor()) return;
-  const gs = S.gastos.filter(g => !soloPend || !g.exportado);
-  if (!gs.length) return toast(soloPend ? 'No hay gastos pendientes' : 'No hay gastos para exportar', 'bad');
-  const filas = [...gs].sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.creado).localeCompare(String(b.creado)))
-    .map(g => [g.nro, fechaDeISO(g.fecha), g.categoria, g.detalle || '', dec(g.monto), g.medio, g.pago, g.circuito || '', g.ref || '', g.ref && g.total ? dec(g.total) : '']);
+  const gs = S.gastos.filter(g => !soloPend || !g.sync);
+  if (!gs.length) return toast(soloPend ? 'No hay nada pendiente de pasar al Excel' : 'No hay compras para exportar', 'bad');
+  const filas = [...gs].sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.creado).localeCompare(String(b.creado))).map(g => {
+    const ps = [...(g.pagos || [])].sort((a, b) => a.fecha.localeCompare(b.fecha));
+    const medios = [...new Set(ps.map(p => p.medio))];
+    return [g.nro, fechaDeISO(g.fecha), g.remito || '', g.categoria, g.detalle || '', dec(g.monto), g.vence ? fechaDeISO(g.vence) : '',
+      ps.length ? fechaDeISO(ps[ps.length - 1].fecha) : '', ps.length ? (medios.length === 1 ? medios[0] : 'VARIOS') : '',
+      ps.length ? dec(pagadoDe(g)) : '', g.pago || '', g.circuito || '', ps.map(p => `${fechaDeISO(p.fecha)} ${dec(p.monto)} ${p.medio}`).join(' | ')];
+  });
   const ok = await entregar([{ nombre: `gastos_${sello()}.csv`, tipo: 'text/csv',
-    texto: csv(['Id Gasto', 'Fecha', 'Categoria', 'Detalle', 'Importe', 'Medio de Pago', 'Pago', 'Circuito', 'Referencia', 'Total Gasto'], filas) }]);
-  if (ok) { gs.forEach(g => { g.exportado = true; }); await guardar('gastos'); renderGastos(); toast(`${gs.length} pago${gs.length === 1 ? '' : 's'} exportado${gs.length === 1 ? '' : 's'}`, 'ok'); }
+    texto: csv(['Id Gasto', 'Fecha Compra', 'Remito', 'Categoria', 'Detalle', 'Importe', 'Vencimiento', 'Fecha Pago', 'Medio Pago', 'Pagado', 'Responsable', 'Circuito', 'Pagos'], filas) }]);
+  if (ok) { gs.forEach(g => { g.sync = true; }); await guardar('gastos'); renderGastos(); toast(`${gs.length} compra${gs.length === 1 ? '' : 's'} exportada${gs.length === 1 ? '' : 's'}`, 'ok'); }
 }
 
 /* ================= ingreso de mercaderia ================= */
@@ -1307,7 +1362,7 @@ async function importar(obj) {
     S.productos = obj.productos || []; S.clientes = obj.clientes || []; S.ventas = obj.ventas || []; S.meta = obj.meta || null;
     S.ingresos = obj.ingresos || []; S.bajas = obj.bajas || []; S.proveedores = obj.proveedores || [];
     S.cuentas = obj.cuentas || []; S.ctaSel = null;
-    S.gastos = obj.gastos || []; S.gEdit = null;
+    S.gastos = obj.gastos || []; S.gEdit = null; migrarGastos();
     Object.assign(S.cfg, obj.cfg || {});
   } else if (obj && Array.isArray(obj.productos) && obj.productos.length) {
     let mantener = false;
@@ -1770,7 +1825,8 @@ function bind() {
     else if (a === 'cta-editar') editarCuenta();
     else if (a === 'cta-borrar') borrarCuenta();
     else if (a === 'gasto-editar') editarGasto(b.dataset.id);
-    else if (a === 'gasto-pago') agregarPago(b.dataset.id);
+    else if (a === 'gasto-pago') registrarPago(b.dataset.id);
+    else if (a === 'gasto-quitar') quitarPago(b.dataset.id, b.dataset.p);
     else if (a === 'gasto-borrar') borrarGasto(b.dataset.id);
     else if (a === 'exportar-gastos') exportarGastos(b.dataset.p === '1');
   });
@@ -1840,6 +1896,7 @@ async function init() {
     ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas', 'gastos'].map(k => DB.get(k)));
   if (imagenes) S.imagenes = imagenes;
   if (gastos) S.gastos = gastos;
+  if (migrarGastos()) guardar('gastos');
   if (cuentas) S.cuentas = cuentas;
   if (ingresos) S.ingresos = ingresos;
   if (bajas) S.bajas = bajas;
