@@ -161,10 +161,10 @@ body.bloqueado #avisoVersion { display: none; }
 
 /* navegación */
 .tabs {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(6, 1fr);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(7, 1fr);
   background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom);
 }
-.tabs button { min-height: 58px; border: 0; background: transparent; font-weight: 600; font-size: .78rem; padding: 0 1px; color: var(--muted); cursor: pointer; position: relative; }
+.tabs button { min-height: 58px; border: 0; background: transparent; font-weight: 600; font-size: .68rem; padding: 0; min-width: 0; overflow: hidden; color: var(--muted); cursor: pointer; position: relative; }
 .tabs button[aria-current=page] { color: var(--acc); box-shadow: inset 0 3px 0 var(--acc); }
 .tabs i { font-style: normal; background: var(--acc); color: #fff; border-radius: 999px; font-size: .7rem; padding: 1px 7px; margin-left: 4px; }
 
@@ -187,8 +187,8 @@ body.bloqueado #avisoVersion { display: none; }
 
 /* modo vendedor */
 body.modo-vendedor .solo-admin { display: none !important; }
-body.modo-vendedor .tabs { grid-template-columns: repeat(3, 1fr); }
-body.modo-vendedor .tabs [data-v=datos], body.modo-vendedor .tabs [data-v=ingreso] { display: none; }
+body.modo-vendedor .tabs { grid-template-columns: repeat(4, 1fr); }
+body.modo-vendedor .tabs [data-v=datos], body.modo-vendedor .tabs [data-v=ingreso], body.modo-vendedor .tabs [data-v=gastos] { display: none; }
 .precios.uno { grid-template-columns: 1fr; }
 .precio-unico { border: 2px solid var(--acc); background: rgba(234,88,12,.12); border-radius: 10px; padding: 10px; text-align: center; }
 .precio-unico small { display: block; color: var(--muted); font-size: .8rem; }
@@ -267,3 +267,7 @@ body.bloqueado { padding-bottom: 0; }
 .cta-acc { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .cta-acc .btn { flex: 1 1 160px; }
 .item .t small.sub { display: block; }
+
+/* gastos */
+.sub-t { margin: 12px 0 4px; font-size: .85rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.btn-mini.ok { border-color: var(--acc); color: var(--acc); }

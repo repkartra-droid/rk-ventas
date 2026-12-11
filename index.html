@@ -199,6 +199,59 @@
     </div>
   </section>
 
+  <!-- ===================== GASTOS ===================== -->
+  <section id="v-gastos" class="vista" hidden>
+    <div class="panel form">
+      <h2 id="gTitulo">Nuevo gasto</h2>
+      <div class="grid3">
+        <label>Fecha <input id="gFecha" type="date"></label>
+        <label>Importe <input id="gMonto" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
+      </div>
+      <label>Total del gasto (solo si lo pagás en partes)
+        <input id="gTotal" type="text" inputmode="decimal" autocomplete="off" placeholder="Dejalo vacío si pagás todo junto">
+      </label>
+      <p id="gInfoRef" class="nota" hidden></p>
+      <label>Categoría
+        <input id="gCategoria" type="text" list="dlCategorias" autocomplete="off" placeholder="Ej: Combustible">
+        <datalist id="dlCategorias"></datalist>
+      </label>
+      <label>Detalle (opcional) <input id="gDetalle" type="text" autocomplete="off" placeholder="Ej: nafta camioneta"></label>
+      <div class="grid3">
+        <label>Medio de pago <select id="gMedio"></select></label>
+        <label>Pagó <select id="gPago"></select></label>
+      </div>
+      <label>Circuito (opcional) <input id="gCircuito" type="text" list="dlCircuitos" autocomplete="off" placeholder="Dónde se hizo el gasto"></label>
+      <div class="row">
+        <button type="button" id="btnGastoGuardar" class="btn primary big">GUARDAR GASTO</button>
+        <button type="button" id="btnGastoCancelar" class="btn" hidden>Cancelar</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Resumen</h2>
+      <label>Período
+        <select id="gPeriodo">
+          <option value="hoy">Hoy</option>
+          <option value="sem">Últimos 7 días</option>
+          <option value="mes">Este mes</option>
+          <option value="mesant">Mes anterior</option>
+          <option value="todo">Todos</option>
+        </select>
+      </label>
+      <div id="gResumen"></div>
+      <div class="row">
+        <button type="button" class="btn primary" data-act="exportar-gastos" data-p="1">Exportar pendientes</button>
+        <button type="button" class="btn" data-act="exportar-gastos" data-p="0">Exportar todos</button>
+      </div>
+      <p class="nota">Genera un CSV (gastos_...) para pasar al Excel con la macro de importación. Si exportás uno ya cargado, la macro lo omite.</p>
+    </div>
+    <div class="panel" id="gSaldosPanel" hidden>
+      <h2>Pagos pendientes</h2>
+      <div id="gSaldos"></div>
+    </div>
+    <div id="listaGastos"></div>
+  </section>
+
   <!-- ===================== DATOS ===================== -->
   <section id="v-datos" class="vista" hidden>
     <div class="panel">
@@ -270,6 +323,7 @@
   <button type="button" data-act="tab" data-v="ventas">Ventas <i id="badgeVentas" hidden></i></button>
   <button type="button" data-act="tab" data-v="cuentas">Cuentas <i id="badgeCuentas" hidden></i></button>
   <button type="button" data-act="tab" data-v="ingreso">Ingreso</button>
+  <button type="button" data-act="tab" data-v="gastos">Gastos</button>
   <button type="button" data-act="tab" data-v="datos">Datos</button>
 </nav>
 

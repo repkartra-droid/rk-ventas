@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '23';
+const VERSION_APP = '25';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -66,6 +66,7 @@ const S = {
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
   ingresos: [], bajas: [], proveedores: [], imagenes: {}, ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
   cuentas: [], ctaSel: null, ctaCurrent: null, ctaQty: 1,
+  gastos: [], gEdit: null, gRef: null, gPeriodo: 'mes',
   pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
@@ -140,7 +141,7 @@ const confirmar = (titulo, html, ok = 'Aceptar', cls = 'primary') =>
 /* ================= navegacion ================= */
 function mostrar(v) {
   ocultarSug();
-  if (esVendedor() && (v === 'datos' || v === 'ingreso')) v = 'venta';
+  if (esVendedor() && (v === 'datos' || v === 'ingreso' || v === 'gastos')) v = 'venta';
   S.vista = v;
   if (v === 'cuentas') S.ctaCurrent = null;
   $$('.vista').forEach(s => { s.hidden = s.id !== 'v-' + v; });
@@ -150,6 +151,7 @@ function mostrar(v) {
   if (v === 'datos') renderDatos();
   if (v === 'ingreso') renderIngreso();
   if (v === 'cuentas') renderCuentas();
+  if (v === 'gastos') renderGastos();
   window.scrollTo(0, 0);
   if (v === 'venta' && matchMedia('(pointer:fine)').matches) $('#scan').focus();
   if (v === 'ingreso' && matchMedia('(pointer:fine)').matches) $('#scanIng').focus();
@@ -819,6 +821,195 @@ async function borrarCuenta() {
   renderCuentas(); toast('Cuenta eliminada');
 }
 
+/* ================= gastos ================= */
+// Un gasto = fecha + categoria + importe (+ detalle, medio de pago, quien pago y circuito). Se guardan en este dispositivo y se
+// exportan a un CSV (gastos_...) que la macro del Excel agrega a la hoja Gastos. Cada gasto tiene un numero propio (nro)
+// con el que la macro reconoce los que ya cargo, asi que exportar de nuevo no duplica nada.
+// Pagos parciales: cada pago es una fila (con su fecha). Las filas que comparten "ref" son pagos de un mismo gasto cuyo
+// total es "total"; el saldo es total menos lo pagado. La ref es el nro del primer pago.
+const CATEGORIAS_GASTO = ['Combustible', 'Flete', 'Peajes', 'Comida', 'Alquiler', 'Sueldos', 'Impuestos', 'Servicios', 'Mantenimiento', 'Varios'];
+const mesISO = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+const categoriasGasto = () => {
+  const m = new Map();
+  for (const c of [...CATEGORIAS_GASTO, ...(S.cfg.categoriasGasto || [])]) m.set(claveCta(c), c);
+  return [...m.values()].sort((a, b) => a.localeCompare(b));
+};
+function nroGasto() {
+  let n;
+  do { n = 'G' + sello().replace('_', '') + Math.random().toString(36).slice(2, 5).toUpperCase(); } while (S.gastos.some(g => g.nro === n));
+  return n;
+}
+function enPeriodo(g, p) {
+  if (p === 'todo') return true;
+  if (p === 'hoy') return g.fecha === hoyISO();
+  if (p === 'sem') { const d = new Date(); d.setDate(d.getDate() - 6); return g.fecha >= `${mesISO(d)}-${pad(d.getDate())}`; }
+  if (p === 'mes') return g.fecha.slice(0, 7) === mesISO(new Date());
+  if (p === 'mesant') { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return g.fecha.slice(0, 7) === mesISO(d); }
+  return true;
+}
+const sumarPor = (lista, clave) => {
+  const m = new Map();
+  for (const g of lista) m.set(g[clave] || 'Sin dato', redondeo((m.get(g[clave] || 'Sin dato') || 0) + g.monto));
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
+};
+const ordenGasto = (a, b) => b.fecha.localeCompare(a.fecha) || String(b.creado).localeCompare(String(a.creado));
+const pagadoDe = ref => redondeo(S.gastos.filter(x => x.ref === ref).reduce((a, x) => a + x.monto, 0));
+const saldoDe = g => (g && g.ref && g.total > 0 ? redondeo(g.total - pagadoDe(g.ref)) : 0);
+// Un gasto (el pago mas reciente) por cada gasto en partes que todavia tiene saldo.
+function gastosConSaldo() {
+  const vistos = new Set(), res = [];
+  for (const g of [...S.gastos].sort(ordenGasto)) {
+    if (!g.ref || vistos.has(g.ref)) continue;
+    vistos.add(g.ref);
+    if (saldoDe(g) > 0.005) res.push(g);
+  }
+  return res;
+}
+
+function renderGastos() {
+  if (esVendedor()) return;
+  $('#dlCategorias').innerHTML = categoriasGasto().map(c => `<option value="${esc(c)}">`).join('');
+  opciones($('#gMedio'), S.cfg.mediosPago, $('#gMedio').value || S.cfg.medio);
+  opciones($('#gPago'), S.cfg.vendedores, $('#gPago').value || S.cfg.vendedor);
+  $('#dlCircuitos').innerHTML = (S.cfg.circuitos || []).map(x => `<option value="${esc(x)}">`).join('');
+  if (!$('#gFecha').value) $('#gFecha').value = hoyISO();
+  $('#gPeriodo').value = S.gPeriodo;
+  const edit = !!S.gEdit;
+  const gEd = edit ? S.gastos.find(x => x.id === S.gEdit) : null;
+  const refForm = S.gRef || (gEd && gEd.ref) || null;
+  $('#gTitulo').textContent = edit ? 'Editar gasto' : (S.gRef ? 'Nuevo pago parcial' : 'Nuevo gasto');
+  $('#btnGastoGuardar').textContent = edit ? 'GUARDAR CAMBIOS' : (S.gRef ? 'GUARDAR PAGO' : 'GUARDAR GASTO');
+  $('#btnGastoCancelar').hidden = !(edit || S.gRef);
+  const info = $('#gInfoRef'), rep = refForm ? S.gastos.find(x => x.ref === refForm) : null;
+  info.hidden = !rep;
+  if (rep) info.textContent = `Gasto en partes: pagado ${fm(pagadoDe(refForm))} de ${fm(rep.total)}${saldoDe(rep) > 0.005 ? ' · falta ' + fm(saldoDe(rep)) : ' · completo'}`;
+
+  const lista = S.gastos.filter(g => enPeriodo(g, S.gPeriodo));
+  const total = redondeo(lista.reduce((a, g) => a + g.monto, 0));
+  const pend = S.gastos.filter(g => !g.exportado).length;
+  const fila = ([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${fm(v)}</b></div>`;
+  $('#gResumen').innerHTML = `
+    <div class="kv"><span>Pagos en el período</span><b>${lista.length}</b></div>
+    <div class="total"><span>Total pagado</span><b>${fm(total)}</b></div>`
+    + (lista.length ? `<h3 class="sub-t">Por categoría</h3>${sumarPor(lista, 'categoria').map(fila).join('')}
+      <h3 class="sub-t">Por medio de pago</h3>${sumarPor(lista, 'medio').map(fila).join('')}` : '')
+    + `<div class="kv"><span>Pendientes de exportar al Excel</span><b>${pend}</b></div>`;
+
+  const sal = gastosConSaldo();
+  $('#gSaldosPanel').hidden = !sal.length;
+  $('#gSaldos').innerHTML = sal.map(g => `
+    <div class="item"><div class="t"><b>${esc(g.categoria)}${g.detalle ? ' · ' + esc(g.detalle) : ''}</b><small>Pagado ${fm(pagadoDe(g.ref))} de ${fm(g.total)}</small></div>
+      <div class="r"><b>Falta ${fm(saldoDe(g))}</b><button type="button" class="btn-mini ok" data-act="gasto-pago" data-id="${esc(g.id)}">Agregar pago</button></div></div>`).join('')
+    + `<div class="kv"><span>Total que falta pagar</span><b>${fm(redondeo(sal.reduce((a, g) => a + saldoDe(g), 0)))}</b></div>`;
+
+  const el = $('#listaGastos');
+  if (!S.gastos.length) { el.innerHTML = '<p class="vacio">Todavía no cargaste gastos.</p>'; return; }
+  if (!lista.length) { el.innerHTML = '<p class="vacio">No hay gastos en este período.</p>'; return; }
+  el.innerHTML = [...lista].sort(ordenGasto).map(g => {
+    const s = saldoDe(g);
+    const parcial = g.ref && g.total > 0 ? `<br><small class="muted">Pago parcial · pagado ${fm(pagadoDe(g.ref))} de ${fm(g.total)} · ${s > 0.005 ? 'falta ' + fm(s) : 'completo'}</small>` : '';
+    return `
+    <details class="venta">
+      <summary><div><b>${esc(g.categoria)}</b>${g.detalle ? ' · ' + esc(g.detalle) : ''}<br><small class="muted">${fechaDeISO(g.fecha)} · ${esc(g.pago)} · ${esc(g.medio)}${g.circuito ? ' · ' + esc(g.circuito) : ''}${g.exportado ? ' · exportado' : ''}</small>${parcial}</div>
+        <div class="s-der"><b>${fm(g.monto)}</b></div></summary>
+      <div class="acc">
+        ${s > 0.005 ? `<button type="button" class="btn primary" data-act="gasto-pago" data-id="${esc(g.id)}">Agregar pago</button>` : ''}
+        ${g.exportado ? '' : `<button type="button" class="btn" data-act="gasto-editar" data-id="${esc(g.id)}">Editar</button>`}
+        <button type="button" class="btn danger" data-act="gasto-borrar" data-id="${esc(g.id)}">Eliminar</button></div>
+    </details>`;
+  }).join('');
+}
+
+function limpiarFormGasto() {
+  S.gEdit = null; S.gRef = null;
+  $('#gMonto').value = ''; $('#gCategoria').value = ''; $('#gDetalle').value = ''; $('#gTotal').value = '';
+}
+
+async function guardarGasto() {
+  if (esVendedor()) return;
+  const categoria = $('#gCategoria').value.trim();
+  const monto = parseFloat(String($('#gMonto').value).trim().replace(',', '.'));
+  if (!categoria) { toast('Escribí o elegí la categoría', 'bad'); return $('#gCategoria').focus(); }
+  if (!(monto > 0)) { toast('Escribí el importe', 'bad'); return $('#gMonto').focus(); }
+  const g0 = S.gEdit ? S.gastos.find(x => x.id === S.gEdit) : null;
+  const editando = !!(g0 && !g0.exportado);
+  const nro = editando ? g0.nro : nroGasto();
+
+  // Pago parcial: si hay total (o ya es parte de un gasto en partes) se agrupa por ref.
+  const totalTxt = String($('#gTotal').value).trim();
+  let ref = (g0 && g0.ref) || S.gRef || null, total = null;
+  if (totalTxt || ref) {
+    total = parseFloat(totalTxt.replace(',', '.'));
+    if (!(total > 0)) { toast('Escribí el total del gasto', 'bad'); return $('#gTotal').focus(); }
+    if (total + 0.005 < monto) { toast('El total no puede ser menor que el pago', 'bad'); return $('#gTotal').focus(); }
+    total = redondeo(total);
+    if (!ref && Math.abs(total - monto) < 0.005) total = null;   // pago completo: no hace falta agrupar
+    else if (!ref) ref = nro;
+  }
+  if (ref) {
+    const otros = S.gastos.filter(x => x.ref === ref && x !== (editando ? g0 : null)).reduce((a, x) => a + x.monto, 0);
+    if (otros + monto > total + 0.005) { toast(`Con este pago te pasás del total: faltan ${fm(redondeo(total - otros))}`, 'bad'); return $('#gMonto').focus(); }
+  }
+
+  const datos = {
+    fecha: $('#gFecha').value || hoyISO(), categoria, detalle: $('#gDetalle').value.trim(), monto: redondeo(monto),
+    medio: $('#gMedio').value, pago: $('#gPago').value, circuito: $('#gCircuito').value.trim(), ref: ref || null, total: ref ? total : null
+  };
+  if (editando) Object.assign(g0, datos);
+  else S.gastos.push({ id: uid(), nro, creado: new Date().toISOString(), exportado: false, ...datos });
+  if (ref) S.gastos.filter(x => x.ref === ref).forEach(x => { x.total = total; });   // si cambio el total, vale para todos los pagos
+  if (!categoriasGasto().some(c => claveCta(c) === claveCta(categoria))) S.cfg.categoriasGasto = [...(S.cfg.categoriasGasto || []), categoria];
+  if (datos.circuito && !(S.cfg.circuitos || []).some(x => claveCta(x) === claveCta(datos.circuito))) S.cfg.circuitos = [...(S.cfg.circuitos || []), datos.circuito];
+  limpiarFormGasto();
+  await guardar('gastos', 'cfg');
+  renderGastos();
+  const falta = ref ? redondeo(total - pagadoDe(ref)) : 0;
+  toast((editando ? 'Gasto actualizado' : 'Gasto guardado') + (falta > 0.005 ? ` · falta ${fm(falta)}` : (ref ? ' · gasto completo' : '')), 'ok');
+}
+
+function editarGasto(id) {
+  const g = S.gastos.find(x => x.id === id); if (!g || g.exportado || esVendedor()) return;
+  S.gEdit = id; S.gRef = null;
+  $('#gFecha').value = g.fecha; $('#gMonto').value = String(g.monto).replace('.', ','); $('#gCategoria').value = g.categoria;
+  $('#gDetalle').value = g.detalle || ''; $('#gCircuito').value = g.circuito || ''; $('#gTotal').value = g.total ? String(g.total).replace('.', ',') : '';
+  renderGastos();
+  $('#gMedio').value = g.medio; $('#gPago').value = g.pago;
+  window.scrollTo(0, 0);
+}
+
+// Carga otro pago de un gasto en partes: copia categoria, detalle y total, y propone el saldo como importe.
+function agregarPago(id) {
+  const g = S.gastos.find(x => x.id === id); if (!g || !g.ref || esVendedor()) return;
+  limpiarFormGasto();
+  S.gRef = g.ref;
+  $('#gFecha').value = hoyISO(); $('#gCategoria').value = g.categoria; $('#gDetalle').value = g.detalle || ''; $('#gCircuito').value = g.circuito || '';
+  $('#gTotal').value = String(g.total).replace('.', ',');
+  $('#gMonto').value = String(Math.max(0, saldoDe(g))).replace('.', ',');
+  renderGastos();
+  window.scrollTo(0, 0);
+}
+
+async function borrarGasto(id) {
+  const g = S.gastos.find(x => x.id === id); if (!g || esVendedor()) return;
+  const aviso = g.exportado ? '<p>Este gasto ya se había exportado: si ya lo cargaste en el Excel, borrá también esa fila a mano en la hoja Gastos.</p>' : '';
+  if (!await confirmar('Eliminar gasto', `<p>Se elimina <b>${esc(g.categoria)}</b> del ${fechaDeISO(g.fecha)} por ${fm(g.monto)}. No se puede deshacer.</p>${aviso}`, 'Eliminar', 'danger')) return;
+  S.gastos = S.gastos.filter(x => x !== g);
+  if (S.gEdit === id) limpiarFormGasto();
+  await guardar('gastos');
+  renderGastos(); toast('Gasto eliminado');
+}
+
+async function exportarGastos(soloPend) {
+  if (esVendedor()) return;
+  const gs = S.gastos.filter(g => !soloPend || !g.exportado);
+  if (!gs.length) return toast(soloPend ? 'No hay gastos pendientes' : 'No hay gastos para exportar', 'bad');
+  const filas = [...gs].sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.creado).localeCompare(String(b.creado)))
+    .map(g => [g.nro, fechaDeISO(g.fecha), g.categoria, g.detalle || '', dec(g.monto), g.medio, g.pago, g.circuito || '', g.ref || '', g.ref && g.total ? dec(g.total) : '']);
+  const ok = await entregar([{ nombre: `gastos_${sello()}.csv`, tipo: 'text/csv',
+    texto: csv(['Id Gasto', 'Fecha', 'Categoria', 'Detalle', 'Importe', 'Medio de Pago', 'Pago', 'Circuito', 'Referencia', 'Total Gasto'], filas) }]);
+  if (ok) { gs.forEach(g => { g.exportado = true; }); await guardar('gastos'); renderGastos(); toast(`${gs.length} pago${gs.length === 1 ? '' : 's'} exportado${gs.length === 1 ? '' : 's'}`, 'ok'); }
+}
+
 /* ================= ingreso de mercaderia ================= */
 const hoyISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const fechaDeISO = s => { const [y, m, d] = String(s).split('-'); return `${d}/${m}/${y}`; };
@@ -1097,7 +1288,7 @@ async function exportar(soloPendientes) {
 }
 
 async function respaldo() {
-  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, bajas: S.bajas, cuentas: S.cuentas, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
+  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, bajas: S.bajas, cuentas: S.cuentas, gastos: S.gastos, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
   const lim = obj.productos.map(({ _q, ...p }) => p);
   obj.productos = lim;
   if (await entregar([{ nombre: `respaldo_rk_${sello()}.json`, tipo: 'application/json', texto: JSON.stringify(obj) }])) toast('Respaldo creado', 'ok');
@@ -1116,6 +1307,7 @@ async function importar(obj) {
     S.productos = obj.productos || []; S.clientes = obj.clientes || []; S.ventas = obj.ventas || []; S.meta = obj.meta || null;
     S.ingresos = obj.ingresos || []; S.bajas = obj.bajas || []; S.proveedores = obj.proveedores || [];
     S.cuentas = obj.cuentas || []; S.ctaSel = null;
+    S.gastos = obj.gastos || []; S.gEdit = null;
     Object.assign(S.cfg, obj.cfg || {});
   } else if (obj && Array.isArray(obj.productos) && obj.productos.length) {
     let mantener = false;
@@ -1146,7 +1338,7 @@ async function importar(obj) {
   }
   indexar(); calcularVendidos();
   S.cart = []; S.current = null; S.ingCart = []; S.ingCurrent = null;
-  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'bajas', 'cuentas', 'proveedores', 'meta', 'cfg');
+  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'bajas', 'cuentas', 'gastos', 'proveedores', 'meta', 'cfg');
   poblarFormulario(); renderTodo();
   toast(`Datos cargados: ${S.productos.length} productos`, 'ok');
 }
@@ -1192,6 +1384,7 @@ function renderTodo() {
   $('#sinDatos').hidden = S.productos.length > 0;
   renderEstado(); renderBadge(); renderListaSel(); renderCard(); renderCart(); renderSeguridad();
   if (S.vista === 'cuentas') renderCuentas();
+  if (S.vista === 'gastos') renderGastos();
   if (S.vista === 'productos') renderProductos();
   if (S.vista === 'ventas') renderVentas();
   if (S.vista === 'ingreso') renderIngreso();
@@ -1355,7 +1548,7 @@ async function bloquear() {
 }
 function aplicarModo() {
   document.body.classList.toggle('modo-vendedor', esVendedor());
-  if (esVendedor() && (S.vista === 'datos' || S.vista === 'ingreso')) mostrar('venta');
+  if (esVendedor() && (S.vista === 'datos' || S.vista === 'ingreso' || S.vista === 'gastos')) mostrar('venta');
   renderTodo();
 }
 function revisarInactividad() {
@@ -1498,6 +1691,9 @@ function bind() {
     limpiarVenta();
   });
   $('#circuito').addEventListener('change', e => { S.cfg.circuitoActual = e.target.value.trim(); guardar('cfg'); });
+  $('#btnGastoGuardar').addEventListener('click', guardarGasto);
+  $('#btnGastoCancelar').addEventListener('click', () => { limpiarFormGasto(); renderGastos(); });
+  $('#gPeriodo').addEventListener('change', e => { S.gPeriodo = e.target.value; renderGastos(); });
   $('#busca').addEventListener('input', renderProductos);
   $('#soloBajo').addEventListener('change', renderProductos);
 
@@ -1573,6 +1769,10 @@ function bind() {
     else if (a === 'cta-cerrar') cerrarCuenta();
     else if (a === 'cta-editar') editarCuenta();
     else if (a === 'cta-borrar') borrarCuenta();
+    else if (a === 'gasto-editar') editarGasto(b.dataset.id);
+    else if (a === 'gasto-pago') agregarPago(b.dataset.id);
+    else if (a === 'gasto-borrar') borrarGasto(b.dataset.id);
+    else if (a === 'exportar-gastos') exportarGastos(b.dataset.p === '1');
   });
 
   document.addEventListener('input', e => {
@@ -1636,9 +1836,10 @@ async function buscarActualizacion(forzar) {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes, cuentas] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes, cuentas, gastos] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas', 'gastos'].map(k => DB.get(k)));
   if (imagenes) S.imagenes = imagenes;
+  if (gastos) S.gastos = gastos;
   if (cuentas) S.cuentas = cuentas;
   if (ingresos) S.ingresos = ingresos;
   if (bajas) S.bajas = bajas;
