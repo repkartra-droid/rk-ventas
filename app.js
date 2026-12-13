@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '26';
+const VERSION_APP = '27';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -55,19 +55,20 @@ const DB = {
 };
 
 /* ================= estado ================= */
+const MEDIOS_PAGO = ['EFECTIVO', 'TRANSFERENCIA', 'DEBITO', 'CREDITO', 'OTRO'];
 const S = {
   productos: [], porCodigo: new Map(), porBarras: new Map(), vendidos: new Map(),
   clientes: [], ventas: [], meta: null,
   cfg: {
     vendedores: ['EDUARDO', 'COLO', 'PABLO'], condiciones: ['Contado', '15 Dias F.F.', '30 Dias F.F.', 'Cta Cte'],
-    mediosPago: ['EFECTIVO', 'TRANSFERENCIA'], vendedor: 'PABLO', condicion: 'Contado', medio: 'EFECTIVO',
+    mediosPago: [...MEDIOS_PAGO], vendedor: 'PABLO', condicion: 'Contado', medio: 'EFECTIVO',
     lista: 'p', autoAgregar: false, siguienteRemito: 1, prefijoRemito: 'FV000-', bloqueoMin: 5, vendedorCambiaLista: true
   },
   cart: [], current: null, qty: 1, vista: 'venta', instalar: null,
   ingresos: [], bajas: [], proveedores: [], imagenes: {}, ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
   cuentas: [], ctaSel: null, ctaCurrent: null, ctaQty: 1,
   gastos: [], gEdit: null, gPeriodo: 'mes',
-  pin: null, pinV: null, modo: 'admin', modoPendiente: 'admin',
+  pin: null, pinV: null, huella: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
 const esVendedor = () => S.modo === 'vendedor';
@@ -1524,6 +1525,7 @@ function padAbrir(cfg) {
     padMsg(cfg.msg || '');
     $('#bqCancelar').hidden = !cfg.cancelable;
     $('#bqOlvide').hidden = !cfg.olvide;
+    $('#bqHuella').hidden = !cfg.huella;
     $('#bloqueo').hidden = false;
     padPuntos();
     padEspera(cfg.espera || 0);
@@ -1592,7 +1594,9 @@ async function bloquear() {
   S.bloqueado = true;
   cerrarCamara();
   document.body.classList.add('bloqueado');
-  await padAbrir({ titulo: 'App bloqueada', msg: 'Ingresá tu PIN', largo: S.pin.largo, olvide: true, espera: esperaRestante(), validar: pin => validarPinGuardado(pin) });
+  const abierto = padAbrir({ titulo: 'App bloqueada', msg: S.huella ? 'Usá tu huella o ingresá tu PIN' : 'Ingresá tu PIN', largo: S.pin.largo, olvide: true, huella: !!S.huella, espera: esperaRestante(), validar: pin => validarPinGuardado(pin) });
+  if (S.huella) desbloquearConHuella();
+  await abierto;
   S.bloqueado = false;
   S.ultimaActividad = Date.now();
   S.modo = S.modoPendiente === 'vendedor' ? 'vendedor' : 'admin';
@@ -1656,8 +1660,8 @@ async function cambiarPin() {
 async function quitarPin() {
   if (!await pedirPinActual('Quitar PIN')) return;
   if (!await confirmar('Quitar PIN', '<p>La app dejará de pedir PIN en este dispositivo' + (S.pinV ? ' y también se quita el PIN de vendedor' : '') + '.</p>', 'Quitar', 'danger')) return;
-  S.pin = null; S.pinV = null; S.intentos = { fallos: 0, hasta: 0 };
-  await DB.set('pin', null); await DB.set('pinV', null); await DB.set('pinIntentos', S.intentos);
+  S.pin = null; S.pinV = null; S.huella = null; S.intentos = { fallos: 0, hasta: 0 };
+  await DB.set('pin', null); await DB.set('pinV', null); await DB.set('huella', null); await DB.set('pinIntentos', S.intentos);
   renderSeguridad();
   toast('PIN quitado');
 }
@@ -1685,6 +1689,56 @@ async function quitarPinVendedor() {
   renderSeguridad();
   toast('PIN de vendedor quitado');
 }
+/* ----- huella: desbloqueo con el lector del dispositivo (WebAuthn). El PIN sigue siendo el respaldo ----- */
+async function huellaDisponible() {
+  try { return !!(window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }
+  catch { return false; }
+}
+async function activarHuella() {
+  if (!S.pin) return;
+  if (!await huellaDisponible()) return toast('Este dispositivo no tiene huella ni bloqueo de pantalla disponible para la app.', 'bad');
+  if (!await pedirPinActual('Activar huella')) return;
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp: { name: 'RK Ventas' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'rk-ventas', displayName: 'RK Ventas' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+      timeout: 60000
+    } });
+    S.huella = { id: b64(cred.rawId) };
+    await DB.set('huella', S.huella);
+    renderSeguridad();
+    toast('Huella activada', 'ok');
+  } catch (e) {
+    toast(e && e.name === 'NotAllowedError' ? 'No se activó la huella (se canceló o no respondió)' : 'No se pudo activar la huella', 'bad');
+  }
+}
+async function quitarHuella() {
+  if (!await pedirPinActual('Quitar huella')) return;
+  S.huella = null; await DB.set('huella', null);
+  renderSeguridad();
+  toast('Huella quitada');
+}
+let huellaEnCurso = false;
+async function desbloquearConHuella() {
+  if (!S.huella || huellaEnCurso || !Pad.cfg || !Pad.cfg.huella) return;
+  huellaEnCurso = true;
+  try {
+    await navigator.credentials.get({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: [{ type: 'public-key', id: unb64(S.huella.id), transports: ['internal'] }],
+      userVerification: 'required', timeout: 60000
+    } });
+    if (Pad.cfg && Pad.cfg.huella) {
+      S.modoPendiente = 'admin';
+      S.intentos = { fallos: 0, hasta: 0 }; DB.set('pinIntentos', S.intentos);
+      padCerrar('huella');
+    }
+  } catch { /* cancelada o no reconocida: queda el PIN */ }
+  huellaEnCurso = false;
+}
 async function olvidePin() {
   if (!confirm('Se borrarán TODOS los datos y ventas de este dispositivo y se quitará el PIN.\nLas ventas que no exportaste se pierden.\n\n¿Continuar?')) return;
   if ((prompt('Para confirmar escribí BORRAR') || '').trim().toUpperCase() !== 'BORRAR') return;
@@ -1697,6 +1751,10 @@ function renderSeguridad() {
   $('#btnPinActivar').hidden = on; $('#btnPinCambiar').hidden = !on; $('#btnPinQuitar').hidden = !on;
   $('#lblBloqueo').hidden = !on; $('#bloqueoMin').value = String(S.cfg.bloqueoMin);
   $('#btnBloquear').hidden = !on;
+  const hon = !!S.huella;
+  $('#segHuella').hidden = !on;
+  $('#segHuellaEstado').textContent = hon ? 'Huella activada: desbloquea como administrador. El PIN sigue sirviendo.' : 'Sin huella: se desbloquea solo con el PIN.';
+  $('#btnHuellaActivar').hidden = hon; $('#btnHuellaQuitar').hidden = !hon;
   const von = !!S.pinV;
   $('#segVendedor').hidden = !on;
   $('#segVendEstado').textContent = von ? `PIN de vendedor activado (${S.pinV.largo} números).` : 'Sin PIN de vendedor: todos entran como administrador.';
@@ -1709,6 +1767,9 @@ function bind() {
   $('#btnPinActivar').addEventListener('click', activarPin);
   $('#btnPinCambiar').addEventListener('click', cambiarPin);
   $('#btnPinQuitar').addEventListener('click', quitarPin);
+  $('#btnHuellaActivar').addEventListener('click', activarHuella);
+  $('#btnHuellaQuitar').addEventListener('click', quitarHuella);
+  $('#bqHuella').addEventListener('click', desbloquearConHuella);
   $('#btnBloquear').addEventListener('click', bloquear);
   $('#scanIngForm').addEventListener('submit', e => { e.preventDefault(); enviarBusqueda('ingreso'); });
   $('#scanIng').addEventListener('input', () => programarSug('ingreso'));
@@ -1892,8 +1953,8 @@ async function buscarActualizacion(forzar) {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes, cuentas, gastos] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas', 'gastos'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes, cuentas, gastos, huella] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas', 'gastos', 'huella'].map(k => DB.get(k)));
   if (imagenes) S.imagenes = imagenes;
   if (gastos) S.gastos = gastos;
   if (migrarGastos()) guardar('gastos');
@@ -1906,8 +1967,10 @@ async function init() {
   if (ventas) S.ventas = ventas;
   if (meta) S.meta = meta;
   if (cfg) Object.assign(S.cfg, cfg);
+  if (S.cfg.mediosPago.join() === 'EFECTIVO,TRANSFERENCIA') { S.cfg.mediosPago = [...MEDIOS_PAGO]; guardar('cfg'); }   // lista anterior de 2 medios
   if (pin) S.pin = pin;
   if (pin && pinV) S.pinV = pinV;
+  if (pin && huella) S.huella = huella;
   if (intentos) S.intentos = intentos;
   if (S.pin) document.body.classList.add('bloqueado');
   indexar(); calcularVendidos(); migrarAnuladas();

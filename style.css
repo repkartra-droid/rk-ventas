@@ -234,6 +234,8 @@ body.bloqueado { padding-bottom: 0; }
 .bq-teclas button:active { background: #2a3142; }
 .bq-teclas button.aux { background: transparent; border-color: transparent; font-size: 1.2rem; color: #9ca3af; }
 .bq-teclas button.ok { color: var(--acc); font-weight: 700; }
+.bq-huella { display: block; margin: 18px auto 0; background: transparent; border: 1px solid #4b5563; color: #e5e7eb; border-radius: 10px; padding: 10px 22px; font-size: 1rem; cursor: pointer; }
+.bq-huella:active { background: #2a3142; }
 .bq-pie { display: flex; justify-content: space-between; gap: 8px; margin-top: 22px; min-height: 32px; }
 .bq-pie .link { background: none; border: 0; color: #9ca3af; text-decoration: underline; cursor: pointer; padding: 6px 4px; font-size: .9rem; }
 .bq-pie .link:only-of-type { margin: 0 auto; }

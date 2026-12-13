@@ -300,6 +300,15 @@
           <option value="0">Solo al abrir la app</option>
         </select>
       </label>
+      <div id="segHuella" hidden>
+        <h3>Huella</h3>
+        <p id="segHuellaEstado" class="nota"></p>
+        <div class="row wrap">
+          <button type="button" id="btnHuellaActivar" class="btn primary">Activar huella</button>
+          <button type="button" id="btnHuellaQuitar" class="btn danger" hidden>Quitar huella</button>
+        </div>
+        <p class="nota">Usa el lector de huella o el bloqueo de pantalla del teléfono. Sirve cualquier huella que tengas cargada en el teléfono, y entra como administrador. El PIN queda como respaldo y para el modo vendedor.</p>
+      </div>
       <div id="segVendedor" hidden>
         <h3>Modo vendedor</h3>
         <p id="segVendEstado" class="nota"></p>
@@ -356,6 +365,7 @@
       <button type="button" data-t="0">0</button>
       <button type="button" data-t="ok" class="aux ok">OK</button>
     </div>
+    <button type="button" id="bqHuella" class="bq-huella" hidden>Usar huella</button>
     <div class="bq-pie">
       <button type="button" id="bqCancelar" class="link" hidden>Cancelar</button>
       <button type="button" id="bqOlvide" class="link" hidden>Olvidé mi PIN</button>
