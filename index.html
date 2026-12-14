@@ -199,6 +199,54 @@
     </div>
   </section>
 
+  <!-- ===================== FALTANTES Y PEDIDOS ===================== -->
+  <section id="v-faltantes" class="vista" hidden>
+    <form id="scanFalForm" class="scan" autocomplete="off">
+      <input id="scanFal" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
+             enterkeyhint="search" placeholder="Producto que falta: escaneá o escribí..." aria-label="Producto que falta">
+      <button type="button" id="btnCamFal" class="icon-btn" aria-label="Escanear con la cámara">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      </button>
+      <button type="submit" class="btn primary">Buscar</button>
+    </form>
+    <div id="sugFal" class="sug" hidden></div>
+
+    <div class="panel form">
+      <h2>Anotar faltante</h2>
+      <div id="falElegido"></div>
+      <div class="grid3">
+        <label>Cantidad <input id="falCant" type="number" min="0" step="any" value="1" inputmode="decimal"></label>
+        <label>Motivo
+          <select id="falMotivo"><option value="reponer">Reponer stock</option><option value="cliente">Pedido de cliente</option></select>
+        </label>
+      </div>
+      <label>Cliente o nota (opcional) <input id="falNota" type="text" autocomplete="off" placeholder="Ej: Juan, 3516..."></label>
+      <div class="row"><button type="button" id="btnFalAnotar" class="btn primary big">ANOTAR</button></div>
+    </div>
+
+    <div class="panel">
+      <h2>Faltantes</h2>
+      <label>Ver
+        <select id="falFiltro">
+          <option value="pendiente">Pendientes</option>
+          <option value="pedido">En pedido</option>
+          <option value="hecho">Hechos</option>
+          <option value="todos">Todos</option>
+        </select>
+      </label>
+      <p id="falResumen" class="nota"></p>
+      <div class="row wrap solo-admin" style="margin:10px 0">
+        <button type="button" class="btn" data-act="fal-todos">Marcar todos</button>
+        <button type="button" id="btnArmarPedido" class="btn primary" data-act="fal-armar" disabled>Armar pedido</button>
+      </div>
+      <div id="listaFaltantes"></div>
+    </div>
+
+    <div class="panel solo-admin">
+      <h2>Pedidos armados</h2>
+      <div id="listaPedidos"></div>
+    </div>
+  </section>
   <!-- ===================== GASTOS ===================== -->
   <section id="v-gastos" class="vista" hidden>
     <div class="panel form">
@@ -340,6 +388,7 @@
   <button type="button" data-act="tab" data-v="ventas">Ventas <i id="badgeVentas" hidden></i></button>
   <button type="button" data-act="tab" data-v="cuentas">Cuentas <i id="badgeCuentas" hidden></i></button>
   <button type="button" data-act="tab" data-v="ingreso">Ingreso</button>
+  <button type="button" data-act="tab" data-v="faltantes">Faltantes</button>
   <button type="button" data-act="tab" data-v="gastos">Gastos</button>
   <button type="button" data-act="tab" data-v="datos">Datos</button>
 </nav>

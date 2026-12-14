@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '27';
+const VERSION_APP = '28';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -68,6 +68,7 @@ const S = {
   ingresos: [], bajas: [], proveedores: [], imagenes: {}, ingresados: new Map(), ingCart: [], ingCurrent: null, ingQty: 1,
   cuentas: [], ctaSel: null, ctaCurrent: null, ctaQty: 1,
   gastos: [], gEdit: null, gPeriodo: 'mes',
+  faltantes: [], pedidos: [], falSel: new Set(), falFiltro: 'pendiente', falProd: null,
   pin: null, pinV: null, huella: null, modo: 'admin', modoPendiente: 'admin',
   intentos: { fallos: 0, hasta: 0 }, bloqueado: false, ultimaActividad: Date.now()
 };
@@ -153,6 +154,7 @@ function mostrar(v) {
   if (v === 'ingreso') renderIngreso();
   if (v === 'cuentas') renderCuentas();
   if (v === 'gastos') renderGastos();
+  if (v === 'faltantes') renderFaltantes();
   window.scrollTo(0, 0);
   if (v === 'venta' && matchMedia('(pointer:fine)').matches) $('#scan').focus();
   if (v === 'ingreso' && matchMedia('(pointer:fine)').matches) $('#scanIng').focus();
@@ -186,11 +188,11 @@ function sugerir(texto) {
   algunos.sort((a, b) => b.n - a.n || a.p.d.localeCompare(b.p.d));
   return { lista: algunos.slice(0, 30).map(x => x.p), total: algunos.length, parcial: true };
 }
-const ocultarSug = () => { for (const id of ['#sug', '#sugIng', '#sugCta']) { const b = $(id); b.hidden = true; b.innerHTML = ''; } };
-const campoDe = donde => $(donde === 'ingreso' ? '#scanIng' : donde === 'cuenta' ? '#scanCta' : '#scan');
+const ocultarSug = () => { for (const id of ['#sug', '#sugIng', '#sugCta', '#sugFal']) { const b = $(id); b.hidden = true; b.innerHTML = ''; } };
+const campoDe = donde => $(donde === 'ingreso' ? '#scanIng' : donde === 'cuenta' ? '#scanCta' : donde === 'faltante' ? '#scanFal' : '#scan');
 function mostrarSug(donde) {
   const input = campoDe(donde);
-  const box = $(donde === 'ingreso' ? '#sugIng' : donde === 'cuenta' ? '#sugCta' : '#sug');
+  const box = $(donde === 'ingreso' ? '#sugIng' : donde === 'cuenta' ? '#sugCta' : donde === 'faltante' ? '#sugFal' : '#sug');
   const txt = input.value;
   if (txt.trim().length < 2 || codigoExacto(txt)) { box.hidden = true; box.innerHTML = ''; return; }
   const r = sugerir(txt);
@@ -198,7 +200,7 @@ function mostrarSug(donde) {
   box.innerHTML = (r.parcial ? '<p class="nota" style="padding:4px">No hay productos con todas las palabras; estos coinciden con alguna.</p>' : '')
     + r.lista.map(p => {
       const v = precioDe(p, S.cfg.lista);
-      const der = donde === 'ingreso' ? chipStock(p) : `${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small>`;
+      const der = donde === 'ingreso' || donde === 'faltante' ? chipStock(p) : `${chipStock(p)}<small>${v ? fm(v) : 'Sin precio'}</small>`;
       return `<div class="item" data-act="sug" data-d="${donde}" data-c="${esc(p.c)}">${imgProd(p, 'thumb')}<div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div><div class="r">${der}</div></div>`;
     }).join('')
     + (r.total > r.lista.length ? `<p class="nota" style="padding:4px">Mostrando ${r.lista.length} de ${r.total}. Seguí escribiendo para afinar.</p>` : '');
@@ -211,6 +213,7 @@ function elegirSugerido(donde, codigo) {
   campoDe(donde).value = '';
   if (donde === 'ingreso') buscarIngreso(codigo);
   else if (donde === 'cuenta') buscarCuenta(codigo);
+  else if (donde === 'faltante') elegirFaltante(codigo);
   else buscar(codigo);
 }
 // Enter: si es un codigo exacto lo busca; si no, elige el unico resultado o pide que elijas de la lista.
@@ -223,6 +226,7 @@ function enviarBusqueda(donde) {
     if (r.lista.length === 1) { elegirSugerido(donde, r.lista[0].c); return; }
     if (r.lista.length > 1) { mostrarSug(donde); toast('Elegí un producto de la lista'); return; }
   }
+  if (donde === 'faltante') { ocultarSug(); elegirFaltante(v); return; }   // si no esta en la lista, el texto queda en el campo para anotarlo igual
   input.value = ''; ocultarSug();
   if (donde === 'ingreso') buscarIngreso(v); else if (donde === 'cuenta') buscarCuenta(v); else buscar(v);
 }
@@ -243,6 +247,7 @@ function buscar(texto) {
 function procesarEscaneo(valor) {
   if (S.vista === 'ingreso') { $('#scanIng').value = ''; buscarIngreso(valor); return; }
   if (S.vista === 'cuentas') { $('#scanCta').value = ''; buscarCuenta(valor); return; }
+  if (S.vista === 'faltantes') { $('#scanFal').value = ''; elegirFaltante(valor); return; }
   $('#scan').value = '';
   buscar(valor);
 }
@@ -1066,6 +1071,213 @@ async function exportarGastos(soloPend) {
   if (ok) { gs.forEach(g => { g.sync = true; }); await guardar('gastos'); renderGastos(); toast(`${gs.length} compra${gs.length === 1 ? '' : 's'} exportada${gs.length === 1 ? '' : 's'}`, 'ok'); }
 }
 
+/* ================= faltantes y pedidos al proveedor ================= */
+const MOTIVOS_FAL = { reponer: 'Reponer', cliente: 'Cliente' };
+const ESTADOS_FAL = { pendiente: 'Pendiente', pedido: 'En pedido', hecho: 'Hecho' };
+const fechaDiaMes = iso => { const d = new Date(iso); return isNaN(d) ? '' : `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
+
+// producto elegido por codigo o codigo de barras
+function elegirFaltante(texto) {
+  const t = String(texto || '').trim().replace(/^\*+|\*+$/g, '').toUpperCase();
+  if (!t) return;
+  const p = S.porBarras.get(t) || S.porCodigo.get(t);
+  if (!p) { beep(false); toast(`No se encontró "${t}". Si no está en la lista, tocá ANOTAR para anotarlo como texto.`, 'bad'); return; }
+  beep(true);
+  S.falProd = p; $('#scanFal').value = '';
+  renderFalElegido();
+}
+function renderFalElegido() {
+  const p = S.falProd;
+  $('#falElegido').innerHTML = p
+    ? `<div class="item"><div class="t"><b>${esc(p.d)}</b><small>${esc(p.c)}${p.u ? ' · Ubic. ' + esc(p.u) : ''}</small></div><div class="r">${chipStock(p)}<button type="button" class="btn-mini" data-act="fal-limpiar">Quitar</button></div></div>`
+    : '<p class="nota">Buscá el producto arriba. Si no está en la lista, escribí qué falta en ese mismo campo y tocá ANOTAR.</p>';
+}
+function limpiarFormFaltante() {
+  S.falProd = null; $('#scanFal').value = ''; $('#falCant').value = '1'; $('#falNota').value = '';
+  ocultarSug(); renderFalElegido();
+}
+async function anotarFaltante() {
+  const p = S.falProd, libre = p ? '' : $('#scanFal').value.trim();
+  if (!p && !libre) return toast('Buscá un producto o escribí qué falta', 'bad');
+  const cant = Number(String($('#falCant').value).replace(',', '.'));
+  if (!(cant > 0)) return toast('La cantidad tiene que ser mayor a 0', 'bad');
+  const motivo = $('#falMotivo').value, nota = $('#falNota').value.trim();
+  const cod = p ? p.c : '', desc = p ? p.d : libre;
+  const igual = motivo === 'reponer' && !nota && S.faltantes.find(f => f.estado === 'pendiente' && f.motivo === 'reponer' && !f.nota
+    && (cod ? f.cod === cod : !f.cod && norm(f.desc) === norm(desc)));
+  if (igual) { igual.cant = redondeo(igual.cant + cant); toast(`Ya estaba anotado: ahora ${cantidad(igual.cant)}`, 'ok'); }
+  else {
+    S.faltantes.unshift({ id: uid(), creado: new Date().toISOString(), cod, desc, cant, motivo, nota, estado: 'pendiente', pedido: null, quien: S.cfg.vendedor });
+    toast('Anotado', 'ok');
+  }
+  await guardar('faltantes');
+  limpiarFormFaltante(); renderFaltantes();
+}
+
+function filaFaltante(x) {
+  const p = x.cod ? S.porCodigo.get(x.cod) : null;
+  const stock = p ? chipStock(p) : '';
+  const chipE = `<span class="chip ${x.estado === 'hecho' ? 'ok' : x.estado === 'pedido' ? 'warn' : 'bad'}">${ESTADOS_FAL[x.estado]}</span>`;
+  const chipM = `<span class="chip ${x.motivo === 'cliente' ? 'warn' : 'neu'}">${MOTIVOS_FAL[x.motivo]}</span>`;
+  const sub = [x.cod, x.nota, fechaDiaMes(x.creado)].filter(Boolean).map(esc).join(' · ');
+  const hecho = x.estado === 'hecho';
+  return `<div class="item fal ${hecho ? 'hecha' : ''}">
+    <input type="checkbox" class="fal-chk solo-admin" data-act="fal-sel" data-id="${esc(x.id)}" ${S.falSel.has(x.id) ? 'checked' : ''} ${hecho ? 'disabled' : ''} aria-label="Marcar para el pedido">
+    <div class="t"><b>${esc(x.desc)}</b><small>${sub}</small>
+      <div class="fal-chips">${chipM}${chipE}${stock}</div>
+      <div class="fal-acc">
+        <button type="button" class="btn-mini ok" data-act="fal-hecho" data-id="${esc(x.id)}">${hecho ? 'Reabrir' : 'Hecho'}</button>
+        <button type="button" class="btn-mini ok" data-act="fal-editar" data-id="${esc(x.id)}">Editar</button>
+        <button type="button" class="btn-mini" data-act="fal-borrar" data-id="${esc(x.id)}">Borrar</button>
+      </div></div>
+    <div class="r"><b class="fal-cant">&times;${cantidad(x.cant)}</b></div></div>`;
+}
+function actualizarBotonPedido() {
+  const n = S.falSel.size, b = $('#btnArmarPedido');
+  b.textContent = n ? `Armar pedido (${n})` : 'Armar pedido';
+  b.disabled = !n;
+}
+function renderFaltantes() {
+  renderFalElegido();
+  const f = S.falFiltro;
+  $('#falFiltro').value = f;
+  const cuenta = e => S.faltantes.filter(x => x.estado === e).length;
+  $('#falResumen').textContent = `${cuenta('pendiente')} pendientes · ${cuenta('pedido')} en pedido · ${cuenta('hecho')} hechos`;
+  for (const id of [...S.falSel]) { const x = S.faltantes.find(y => y.id === id); if (!x || x.estado === 'hecho') S.falSel.delete(id); }
+  const lista = S.faltantes.filter(x => f === 'todos' || x.estado === f);
+  $('#listaFaltantes').innerHTML = lista.length ? lista.map(filaFaltante).join('') : '<p class="nota">No hay faltantes en esta vista.</p>';
+  actualizarBotonPedido();
+  const peds = [...S.pedidos].sort((a, b) => b.creado.localeCompare(a.creado)).slice(0, 20);
+  $('#listaPedidos').innerHTML = peds.length ? peds.map(p => `<div class="item fal">
+    <div class="t"><b>${esc(p.nro)} · ${esc(p.proveedor || 'Sin proveedor')}</b><small>${fechaDiaMes(p.creado)} · ${p.items.length} ${p.items.length === 1 ? 'producto' : 'productos'}</small>
+      <div class="fal-acc">
+        <button type="button" class="btn-mini ok" data-act="ped-compartir" data-id="${esc(p.id)}">Compartir</button>
+        ${p.estado === 'enviado' ? `<button type="button" class="btn-mini ok" data-act="ped-recibido" data-id="${esc(p.id)}">Recibido</button>` : ''}
+        <button type="button" class="btn-mini" data-act="ped-borrar" data-id="${esc(p.id)}">Borrar</button>
+      </div></div>
+    <div class="r"><span class="chip ${p.estado === 'recibido' ? 'ok' : 'warn'}">${p.estado === 'recibido' ? 'Recibido' : 'Enviado'}</span></div></div>`).join('')
+    : '<p class="nota">Todavía no armaste pedidos. Marcá faltantes y tocá "Armar pedido".</p>';
+}
+
+async function editarFaltante(id) {
+  const x = S.faltantes.find(y => y.id === id); if (!x) return;
+  let cant = x.cant, motivo = x.motivo, nota = x.nota || '';
+  const p = modal({
+    titulo: 'Editar faltante',
+    html: `<p><b>${esc(x.desc)}</b></p><div class="form">
+      <label>Cantidad <input id="feCant" type="number" min="0" step="any" value="${x.cant}"></label>
+      <label>Motivo <select id="feMotivo"><option value="reponer" ${x.motivo === 'reponer' ? 'selected' : ''}>Reponer stock</option><option value="cliente" ${x.motivo === 'cliente' ? 'selected' : ''}>Pedido de cliente</option></select></label>
+      <label>Cliente o nota <input id="feNota" type="text" value="${esc(nota)}" autocomplete="off"></label></div>`,
+    botones: [{ t: 'Cancelar', v: false }, { t: 'Guardar', v: true, cls: 'primary' }]
+  });
+  const m = $('#modal');
+  const leer = () => { cant = Number(String($('#feCant').value).replace(',', '.')); motivo = $('#feMotivo').value; nota = $('#feNota').value.trim(); };
+  m.oninput = leer; m.onchange = leer;
+  const r = await p; m.oninput = null; m.onchange = null;
+  if (!r) return;
+  if (!(cant > 0)) return toast('La cantidad tiene que ser mayor a 0', 'bad');
+  x.cant = cant; x.motivo = motivo; x.nota = nota;
+  await guardar('faltantes'); renderFaltantes(); toast('Cambios guardados', 'ok');
+}
+async function alternarHechoFaltante(id) {
+  const x = S.faltantes.find(y => y.id === id); if (!x) return;
+  if (x.estado === 'hecho') { x.estado = 'pendiente'; x.pedido = null; }
+  else { x.estado = 'hecho'; S.falSel.delete(x.id); }
+  await guardar('faltantes'); renderFaltantes();
+}
+async function borrarFaltante(id) {
+  const x = S.faltantes.find(y => y.id === id); if (!x) return;
+  if (!await confirmar('Borrar faltante', `<p>${esc(x.desc)} (${cantidad(x.cant)})</p><p>Se borra de la lista.</p>`, 'Borrar', 'danger')) return;
+  S.faltantes = S.faltantes.filter(y => y.id !== id); S.falSel.delete(id);
+  await guardar('faltantes'); renderFaltantes(); toast('Borrado');
+}
+
+// texto del pedido: junta los renglones del mismo producto
+function lineasPedido(items) {
+  const m = new Map();
+  for (const x of items) {
+    const k = x.cod || norm(x.desc);
+    const e = m.get(k); if (e) e.cant = redondeo(e.cant + x.cant); else m.set(k, { cod: x.cod, desc: x.desc, cant: x.cant });
+  }
+  return [...m.values()];
+}
+function textoPedido(lineas, prov, nota) {
+  const l = [`PEDIDO - Rep Kart - ${fechaDeISO(hoyISO())}`];
+  if (prov) l.push(`Proveedor: ${prov}`);
+  if (nota) l.push(nota);
+  l.push('');
+  for (const x of lineas) l.push(`${cantidad(x.cant)} x ${x.cod ? x.cod + ' - ' : ''}${x.desc}`);
+  return l.join('\n');
+}
+async function compartirTexto(texto, titulo) {
+  try {
+    if (navigator.share) { await navigator.share({ title: titulo, text: texto }); return true; }
+    await navigator.clipboard.writeText(texto); toast('Pedido copiado'); return true;
+  } catch (err) {
+    if (err && err.name === 'AbortError') return false;
+    toast('No se pudo compartir', 'bad'); return false;
+  }
+}
+async function copiarTexto(texto) {
+  try { await navigator.clipboard.writeText(texto); toast('Pedido copiado'); return true; }
+  catch { toast('No se pudo copiar', 'bad'); return false; }
+}
+async function armarPedido() {
+  const items = S.faltantes.filter(x => S.falSel.has(x.id) && x.estado !== 'hecho');
+  if (!items.length) return toast('Marcá los faltantes que van en el pedido', 'bad');
+  const lineas = lineasPedido(items);
+  let prov = '', nota = '';
+  const nombres = [...new Set(S.proveedores.map(p => p.n))].sort((a, b) => a.localeCompare(b));
+  const prev = () => { $('#pdPrev').textContent = textoPedido(lineas, prov, nota); };
+  const p = modal({
+    titulo: 'Armar pedido',
+    html: `<div class="form">
+      <label>Proveedor <input id="pdProv" type="text" list="dlProvPed" autocomplete="off" placeholder="Elegí o escribí el nombre"></label>
+      <datalist id="dlProvPed">${nombres.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <label>Nota para el proveedor (opcional) <input id="pdNota" type="text" autocomplete="off"></label></div>
+      <p class="sub-t">Vista previa · ${lineas.length} ${lineas.length === 1 ? 'producto' : 'productos'}</p><pre id="pdPrev" class="pd-prev"></pre>`,
+    botones: [{ t: 'Cancelar', v: false }, { t: 'Copiar', v: 'copiar' }, { t: 'Compartir', v: 'compartir', cls: 'primary' }]
+  });
+  const m = $('#modal');
+  m.oninput = e => {
+    if (e.target.id === 'pdProv') prov = e.target.value.trim();
+    else if (e.target.id === 'pdNota') nota = e.target.value.trim();
+    prev();
+  };
+  prev();
+  const r = await p; m.oninput = null;
+  if (!r) return;
+  const texto = textoPedido(lineas, prov, nota);
+  const ok = r === 'copiar' ? await copiarTexto(texto) : await compartirTexto(texto, 'Pedido Rep Kart');
+  if (!ok) return;
+  const n = Math.max(0, ...S.pedidos.map(x => x.n || 0)) + 1;
+  const ped = { id: uid(), n, nro: 'PED-' + String(n).padStart(3, '0'), creado: new Date().toISOString(), proveedor: prov, nota, items: lineas, texto, estado: 'enviado' };
+  S.pedidos.push(ped);
+  for (const x of items) { x.estado = 'pedido'; x.pedido = ped.id; }
+  S.falSel.clear();
+  await guardar('faltantes', 'pedidos'); renderFaltantes();
+  toast(`Pedido ${ped.nro} guardado`, 'ok');
+}
+async function compartirPedido(id) {
+  const p = S.pedidos.find(x => x.id === id); if (!p) return;
+  await compartirTexto(p.texto, 'Pedido Rep Kart');
+}
+async function pedidoRecibido(id) {
+  const p = S.pedidos.find(x => x.id === id); if (!p) return;
+  const fs = S.faltantes.filter(x => x.pedido === id && x.estado === 'pedido');
+  if (!await confirmar('Pedido recibido', `<p>${esc(p.nro)}${p.proveedor ? ' · ' + esc(p.proveedor) : ''}</p><p>${fs.length} ${fs.length === 1 ? 'faltante pasa' : 'faltantes pasan'} a Hecho.</p>`, 'Recibido')) return;
+  for (const x of fs) x.estado = 'hecho';
+  p.estado = 'recibido'; p.recibido = new Date().toISOString();
+  await guardar('faltantes', 'pedidos'); renderFaltantes(); toast('Pedido recibido', 'ok');
+}
+async function borrarPedido(id) {
+  const p = S.pedidos.find(x => x.id === id); if (!p) return;
+  const fs = S.faltantes.filter(x => x.pedido === id && x.estado === 'pedido');
+  if (!await confirmar('Borrar pedido', `<p>${esc(p.nro)}${p.proveedor ? ' · ' + esc(p.proveedor) : ''}</p><p>${fs.length ? `${fs.length} ${fs.length === 1 ? 'faltante vuelve' : 'faltantes vuelven'} a Pendiente.` : 'Los faltantes ya hechos no cambian.'}</p>`, 'Borrar', 'danger')) return;
+  for (const x of fs) { x.estado = 'pendiente'; x.pedido = null; }
+  S.pedidos = S.pedidos.filter(x => x.id !== id);
+  await guardar('faltantes', 'pedidos'); renderFaltantes(); toast('Pedido borrado');
+}
 /* ================= ingreso de mercaderia ================= */
 const hoyISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const fechaDeISO = s => { const [y, m, d] = String(s).split('-'); return `${d}/${m}/${y}`; };
@@ -1344,7 +1556,7 @@ async function exportar(soloPendientes) {
 }
 
 async function respaldo() {
-  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, bajas: S.bajas, cuentas: S.cuentas, gastos: S.gastos, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
+  const obj = { tipo: 'respaldo', fecha: new Date().toISOString(), cfg: S.cfg, ventas: S.ventas, ingresos: S.ingresos, bajas: S.bajas, cuentas: S.cuentas, gastos: S.gastos, faltantes: S.faltantes, pedidos: S.pedidos, proveedores: S.proveedores, productos: S.productos, clientes: S.clientes, meta: S.meta };
   const lim = obj.productos.map(({ _q, ...p }) => p);
   obj.productos = lim;
   if (await entregar([{ nombre: `respaldo_rk_${sello()}.json`, tipo: 'application/json', texto: JSON.stringify(obj) }])) toast('Respaldo creado', 'ok');
@@ -1364,6 +1576,7 @@ async function importar(obj) {
     S.ingresos = obj.ingresos || []; S.bajas = obj.bajas || []; S.proveedores = obj.proveedores || [];
     S.cuentas = obj.cuentas || []; S.ctaSel = null;
     S.gastos = obj.gastos || []; S.gEdit = null; migrarGastos();
+    S.faltantes = obj.faltantes || []; S.pedidos = obj.pedidos || []; S.falSel.clear();
     Object.assign(S.cfg, obj.cfg || {});
   } else if (obj && Array.isArray(obj.productos) && obj.productos.length) {
     let mantener = false;
@@ -1394,7 +1607,7 @@ async function importar(obj) {
   }
   indexar(); calcularVendidos();
   S.cart = []; S.current = null; S.ingCart = []; S.ingCurrent = null;
-  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'bajas', 'cuentas', 'gastos', 'proveedores', 'meta', 'cfg');
+  await guardar('productos', 'clientes', 'ventas', 'ingresos', 'bajas', 'cuentas', 'gastos', 'faltantes', 'pedidos', 'proveedores', 'meta', 'cfg');
   poblarFormulario(); renderTodo();
   toast(`Datos cargados: ${S.productos.length} productos`, 'ok');
 }
@@ -1441,6 +1654,7 @@ function renderTodo() {
   renderEstado(); renderBadge(); renderListaSel(); renderCard(); renderCart(); renderSeguridad();
   if (S.vista === 'cuentas') renderCuentas();
   if (S.vista === 'gastos') renderGastos();
+  if (S.vista === 'faltantes') renderFaltantes();
   if (S.vista === 'productos') renderProductos();
   if (S.vista === 'ventas') renderVentas();
   if (S.vista === 'ingreso') renderIngreso();
@@ -1808,6 +2022,11 @@ function bind() {
   });
   $('#circuito').addEventListener('change', e => { S.cfg.circuitoActual = e.target.value.trim(); guardar('cfg'); });
   $('#btnGastoGuardar').addEventListener('click', guardarGasto);
+  $('#scanFalForm').addEventListener('submit', e => { e.preventDefault(); enviarBusqueda('faltante'); });
+  $('#scanFal').addEventListener('input', () => programarSug('faltante'));
+  $('#btnCamFal').addEventListener('click', abrirCamara);
+  $('#btnFalAnotar').addEventListener('click', anotarFaltante);
+  $('#falFiltro').addEventListener('change', e => { S.falFiltro = e.target.value; renderFaltantes(); });
   $('#btnGastoCancelar').addEventListener('click', () => { limpiarFormGasto(); renderGastos(); });
   $('#gPeriodo').addEventListener('change', e => { S.gPeriodo = e.target.value; renderGastos(); });
   $('#busca').addEventListener('input', renderProductos);
@@ -1890,6 +2109,20 @@ function bind() {
     else if (a === 'gasto-quitar') quitarPago(b.dataset.id, b.dataset.p);
     else if (a === 'gasto-borrar') borrarGasto(b.dataset.id);
     else if (a === 'exportar-gastos') exportarGastos(b.dataset.p === '1');
+    else if (a === 'fal-limpiar') { S.falProd = null; renderFalElegido(); }
+    else if (a === 'fal-sel') { if (b.checked) S.falSel.add(b.dataset.id); else S.falSel.delete(b.dataset.id); actualizarBotonPedido(); }
+    else if (a === 'fal-todos') {
+      const vis = S.faltantes.filter(x => x.estado !== 'hecho' && (S.falFiltro === 'todos' || x.estado === S.falFiltro));
+      if (vis.length && vis.every(x => S.falSel.has(x.id))) vis.forEach(x => S.falSel.delete(x.id)); else vis.forEach(x => S.falSel.add(x.id));
+      renderFaltantes();
+    }
+    else if (a === 'fal-armar') armarPedido();
+    else if (a === 'fal-hecho') alternarHechoFaltante(b.dataset.id);
+    else if (a === 'fal-editar') editarFaltante(b.dataset.id);
+    else if (a === 'fal-borrar') borrarFaltante(b.dataset.id);
+    else if (a === 'ped-compartir') compartirPedido(b.dataset.id);
+    else if (a === 'ped-recibido') pedidoRecibido(b.dataset.id);
+    else if (a === 'ped-borrar') borrarPedido(b.dataset.id);
   });
 
   document.addEventListener('input', e => {
@@ -1953,10 +2186,12 @@ async function buscarActualizacion(forzar) {
 /* ================= inicio ================= */
 async function init() {
   try { await DB.open(); } catch { document.body.innerHTML = '<p style="padding:20px">Este navegador no permite guardar datos locales (IndexedDB).</p>'; return; }
-  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes, cuentas, gastos, huella] = await Promise.all(
-    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas', 'gastos', 'huella'].map(k => DB.get(k)));
+  const [productos, clientes, ventas, cfg, meta, pin, intentos, pinV, ingresos, proveedores, bajas, imagenes, cuentas, gastos, huella, faltantes, pedidos] = await Promise.all(
+    ['productos', 'clientes', 'ventas', 'cfg', 'meta', 'pin', 'pinIntentos', 'pinV', 'ingresos', 'proveedores', 'bajas', 'imagenes', 'cuentas', 'gastos', 'huella', 'faltantes', 'pedidos'].map(k => DB.get(k)));
   if (imagenes) S.imagenes = imagenes;
   if (gastos) S.gastos = gastos;
+  if (faltantes) S.faltantes = faltantes;
+  if (pedidos) S.pedidos = pedidos;
   if (migrarGastos()) guardar('gastos');
   if (cuentas) S.cuentas = cuentas;
   if (ingresos) S.ingresos = ingresos;
