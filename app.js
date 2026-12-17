@@ -14,7 +14,7 @@ const fechaCorta = iso => { const d = new Date(iso); return `${pad(d.getDate())}
 const fechaHora = iso => { const d = new Date(iso); return `${fechaCorta(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const cantidad = n => (Number.isInteger(n) ? String(n) : String(redondeo(n)));
 
-const VERSION_APP = '28';
+const VERSION_APP = '29';
 const LISTAS = [{ k: 'p', n: 'Minorista' }, { k: 'y', n: 'Mayorista' }, { k: 'k', n: 'PISTA' }];
 const nombreLista = k => (LISTAS.find(l => l.k === k) || LISTAS[0]).n;
 
@@ -378,7 +378,15 @@ async function confirmarVenta() {
 /* ================= ticket / comprobante de la venta ================= */
 const NEGOCIO = { nombre: 'REP KART', sub: 'Repuestos y accesorios para karting' };
 
+// Pagos parciales de un remito/cuenta: null si no tiene.
+function resumenPagos(v) {
+  const ps = v.pagos || []; if (!ps.length) return null;
+  const pagado = redondeo(ps.reduce((a, p) => a + p.monto, 0));
+  return { pagos: ps, pagado, saldo: redondeo(v.total - pagado) };
+}
+
 function ticketHTML(v) {
+  const rp = resumenPagos(v);
   const lineas = v.items.map(i => `<div class="t-it"><div>${esc(i.d)}</div>
       <div class="t-f"><span>${cantidad(i.q)} x ${fm(i.pu)}</span><b>${fm(i.q * i.pu)}</b></div><small>${esc(i.c)}${i.f ? ' · ' + fechaCorta(i.f) : ''}</small></div>`).join('');
   const unid = v.items.reduce((a, i) => a + i.q, 0);
@@ -392,11 +400,12 @@ function ticketHTML(v) {
     ${v.circuito ? `<div class="t-kv"><span>Circuito</span><span>${esc(v.circuito)}</span></div>` : ''}
     <div class="t-kv"><span>Vendedor</span><span>${esc(v.vendedor)}</span></div>
     ${v.estadoCuenta ? '' : `<div class="t-kv"><span>Condición</span><span>${esc(v.condicion)}</span></div>
-    <div class="t-kv"><span>Pago</span><span>${esc(v.medio)}</span></div>`}
+    ${rp ? '' : `<div class="t-kv"><span>Pago</span><span>${esc(v.medio)}</span></div>`}`}
     <div class="t-sep"></div>
     ${lineas}
     <div class="t-sep"></div>
-    <div class="t-kv t-tot"><span>${v.estadoCuenta ? 'SALDO' : 'TOTAL'}</span><span>${fm(v.total)}</span></div>
+    ${rp ? `<div class="t-kv"><span>Total</span><span>${fm(v.total)}</span></div>${rp.pagos.map(p => `<div class="t-kv"><span>${diaMesISO(p.fecha)} ${esc(p.medio)}</span><span>- ${fm(p.monto)}</span></div>`).join('')}` : ''}
+    <div class="t-kv t-tot"><span>${v.estadoCuenta || rp ? 'SALDO' : 'TOTAL'}</span><span>${fm(rp ? rp.saldo : v.total)}</span></div>
     <div class="t-c t-s">${cantidad(redondeo(unid))} unidad${unid === 1 ? '' : 'es'}</div>
     <div class="t-sep"></div>
     <div class="t-c t-s">${v.estadoCuenta ? 'Cuenta corriente abierta: queda pendiente de pago' : '¡Gracias por su compra!'}<br>Comprobante no válido como factura</div>
@@ -405,18 +414,22 @@ function ticketHTML(v) {
 const tituloTicket = v => v.titulo || 'REMITO ' + v.nro;
 
 function ticketTexto(v) {
+  const rp = resumenPagos(v);
   const L = [`*${NEGOCIO.nombre}*`, NEGOCIO.sub, '', `*${tituloTicket(v)}*`, `Fecha: ${fechaHora(v.fecha)}`, `Cliente: ${v.cliente}`];
   if (v.circuito) L.push(`Circuito: ${v.circuito}`);
   L.push(`Vendedor: ${v.vendedor}`);
-  if (!v.estadoCuenta) L.push(`Pago: ${v.medio} (${v.condicion})`);
+  if (!v.estadoCuenta) L.push(rp ? `Condición: ${v.condicion}` : `Pago: ${v.medio} (${v.condicion})`);
   L.push('');
   for (const i of v.items) L.push(`${cantidad(i.q)} x ${i.d} (${i.c})${i.f ? ' - ' + fechaCorta(i.f) : ''}`, `    ${fm(i.pu)} c/u = ${fm(i.q * i.pu)}`);
-  L.push('', `*${v.estadoCuenta ? 'SALDO' : 'TOTAL'}: ${fm(v.total)}*`, '', v.estadoCuenta ? 'Cuenta corriente abierta' : '¡Gracias por su compra!');
+  L.push('');
+  if (rp) { L.push(`Total: ${fm(v.total)}`); for (const p of rp.pagos) L.push(`Pago ${diaMesISO(p.fecha)} ${p.medio}: - ${fm(p.monto)}`); }
+  L.push(`*${v.estadoCuenta || rp ? 'SALDO' : 'TOTAL'}: ${fm(rp ? rp.saldo : v.total)}*`, '', v.estadoCuenta ? 'Cuenta corriente abierta' : '¡Gracias por su compra!');
   return L.join('\n');
 }
 
 // Dibuja el ticket en un canvas (para compartirlo como imagen).
 async function ticketCanvas(v) {
+  const rp = resumenPagos(v);
   const W = 520, M = 28, F = 24, LH = 32;
   const cv = document.createElement('canvas'), cx = cv.getContext('2d');
   const fuente = (neg, px) => `${neg ? 'bold ' : ''}${px || F}px "Courier New", monospace`;
@@ -446,14 +459,16 @@ async function ticketCanvas(v) {
   par('Fecha', fechaHora(v.fecha)); par('Cliente', v.cliente);
   if (v.circuito) par('Circuito', v.circuito);
   par('Vendedor', v.vendedor);
-  if (!v.estadoCuenta) { par('Condición', v.condicion); par('Pago', v.medio); }
+  if (!v.estadoCuenta) { par('Condición', v.condicion); if (!rp) par('Pago', v.medio); }
   sep();
   for (const i of v.items) {
     envolver(i.d, fuente(false), W - 2 * M).forEach(s => ops.push({ k: 't', s, f: fuente(false), a: 'l', h: LH }));
     par(`${cantidad(i.q)} x ${fm(i.pu)}`, fm(i.q * i.pu), true);
     ops.push({ k: 't', s: i.c + (i.f ? ' · ' + fechaCorta(i.f) : ''), f: fuente(false, 18), a: 'l', h: LH - 4, gris: true });
   }
-  sep(); par(v.estadoCuenta ? 'SALDO' : 'TOTAL', fm(v.total), true, 30); sep();
+  sep();
+  if (rp) { par('Total', fm(v.total), true); for (const p of rp.pagos) par(`${diaMesISO(p.fecha)} ${p.medio}`, '- ' + fm(p.monto)); }
+  par(v.estadoCuenta || rp ? 'SALDO' : 'TOTAL', fm(rp ? rp.saldo : v.total), true, 30); sep();
   centro(v.estadoCuenta ? 'Cuenta corriente abierta: pendiente de pago' : '¡Gracias por su compra!', false, v.estadoCuenta ? 18 : 22);
   centro('Comprobante no válido como factura', false, 18);
   const alto = ops.reduce((a, o) => a + o.h, 0) + 2 * M;
@@ -561,7 +576,7 @@ function renderVentas() {
   if (!S.ventas.length) { el.innerHTML = '<p class="vacio">Todavía no hay ventas.</p>'; return; }
   el.innerHTML = [...S.ventas].reverse().map(v => `
     <details class="venta ${v.anulada ? 'anulada' : ''}">
-      <summary><div><b>${esc(v.nro)}</b> · ${esc(v.cliente)}${v.circuito ? ' · ' + esc(v.circuito) : ''}<br><small class="muted">${fechaHora(v.fecha)} · ${esc(v.vendedor)} · ${esc(v.medio)}
+      <summary><div><b>${esc(v.nro)}</b> · ${esc(v.cliente)}${v.circuito ? ' · ' + esc(v.circuito) : ''}<br><small class="muted">${fechaHora(v.fecha)} · ${esc(v.vendedor)} · ${v.pagos && v.pagos.length ? `pagó ${fm(resumenPagos(v).pagado)} · saldo ${fm(resumenPagos(v).saldo)}` : esc(v.medio)}
         ${v.anulada ? ' · ANULADA' + (v.anuladaPost ? ' (ya estaba exportada: anularla también en el Excel)' : '') : (v.exportada ? ' · exportada' : '')}</small></div>
         <div class="s-der"><b>${fm(v.total)}</b>${v.anulada || esVendedor() ? '' : `<button type="button" class="btn-mini" data-act="anular" data-id="${esc(v.id)}">Anular</button>`}</div></summary>
       ${v.items.map(i => `<div class="lin"><span>${cantidad(i.q)} × ${esc(i.c)} <small class="muted">${esc(i.d)}</small></span><span>${fm(i.q * i.pu)}</span></div>`).join('')}
@@ -599,7 +614,11 @@ function quitarVenta(v) {
 const cuentaSel = () => S.cuentas.find(c => c.id === S.ctaSel) || null;
 const totalCuenta = c => redondeo(c.items.reduce((a, x) => a + x.q * x.pu, 0));
 const claveCta = s => norm(s).trim().replace(/\s+/g, ' ');
-const porFecha = items => [...items].sort((a, b) => String(a.f).localeCompare(String(b.f)));
+// pagos parciales (entregas a cuenta): cada pago = {id, fecha 'YYYY-MM-DD', monto, medio}
+const pagadoCta = c => redondeo((c.pagos || []).reduce((a, p) => a + p.monto, 0));
+const saldoCta = c => redondeo(totalCuenta(c) - pagadoCta(c));
+const diaMesISO = s => fechaDeISO(s).slice(0, 5);
+const porFecha =items => [...items].sort((a, b) => String(a.f).localeCompare(String(b.f)));
 
 function renderBadgeCuentas() {
   const b = $('#badgeCuentas'); if (!b) return;
@@ -625,9 +644,12 @@ function renderListaCuentas() {
   const el = $('#ctaItems');
   if (!S.cuentas.length) { el.innerHTML = '<p class="vacio">No hay cuentas abiertas.</p>'; return; }
   const orden = [...S.cuentas].sort((a, b) => String(b.actualizada || b.creada).localeCompare(String(a.actualizada || a.creada)));
-  el.innerHTML = orden.map(c => `<div class="item" data-act="cta-abrir" data-id="${esc(c.id)}">
-    <div class="t"><b>${esc(c.cliente)}</b><small class="sub">${c.circuito ? esc(c.circuito) + ' · ' : ''}${c.items.length} producto${c.items.length === 1 ? '' : 's'} · último movimiento ${fechaCorta(c.actualizada || c.creada)}</small></div>
-    <div class="r"><b>${fm(totalCuenta(c))}</b></div></div>`).join('');
+  el.innerHTML = orden.map(c => {
+    const pag = pagadoCta(c);
+    return `<div class="item" data-act="cta-abrir" data-id="${esc(c.id)}">
+    <div class="t"><b>${esc(c.cliente)}</b><small class="sub">${c.circuito ? esc(c.circuito) + ' · ' : ''}${c.items.length} producto${c.items.length === 1 ? '' : 's'} · último movimiento ${fechaCorta(c.actualizada || c.creada)}${pag ? ` · entregó ${fm(pag)}` : ''}</small></div>
+    <div class="r"><b>${fm(saldoCta(c))}</b>${pag ? '<small class="sub">saldo</small>' : ''}</div></div>`;
+  }).join('');
 }
 
 async function crearCuenta() {
@@ -709,6 +731,7 @@ function renderLineasCta() {
   const c = cuentaSel(); if (!c) return;
   $('#ctaLinCount').textContent = c.items.length ? `(${c.items.length})` : '';
   $('#ctaTotal').textContent = fm(totalCuenta(c));
+  renderPagosCta(c);
   const el = $('#ctaLineas');
   if (!c.items.length) { el.innerHTML = '<p class="vacio">Todavía no cargaste productos en esta cuenta.</p>'; return; }
   let dia = '', html = '';
@@ -738,11 +761,71 @@ function cambioCuenta() {
   clearTimeout(tGuardarCta); tGuardarCta = setTimeout(() => guardar('cuentas'), 400);
 }
 
+// Panel de pagos parciales de la cuenta abierta: lista de entregas, total pagado y saldo.
+function renderPagosCta(c) {
+  const el = $('#ctaPagos'); if (!el) return;
+  const pagos = c.pagos || [], admin = !esVendedor();
+  const lin = pagos.map(p => `<div class="lin"><span>${diaMesISO(p.fecha)} · ${esc(p.medio)}</span><span class="cp-der">${fm(p.monto)}${admin ? ` <button type="button" class="btn-mini" data-act="cta-pago-quitar" data-p="${esc(p.id)}">Quitar</button>` : ''}</span></div>`).join('');
+  el.innerHTML = `${pagos.length ? `<h3 class="sub-t">Pagos a cuenta</h3>${lin}
+    <div class="kv"><span>Pagado</span><b id="ctaPagado">${fm(pagadoCta(c))}</b></div>` : ''}
+    <div class="total saldo ${saldoCta(c) > 0.005 ? 'debe' : 'ok'}"><span>${pagos.length ? 'Saldo a pagar' : 'Saldo'}</span><b id="ctaSaldo">${fm(saldoCta(c))}</b></div>
+    <div class="row" style="margin-top:10px"><button type="button" class="btn" data-act="cta-pagar">Registrar pago a cuenta</button></div>`;
+}
+// al tipear cantidades/precios solo se actualizan los importes (sin redibujar, para no perder el foco)
+function actualizarSaldoCta(c) {
+  const s = $('#ctaSaldo'); if (!s) return;
+  s.textContent = fm(saldoCta(c));
+  s.closest('.saldo').classList.toggle('debe', saldoCta(c) > 0.005); s.closest('.saldo').classList.toggle('ok', saldoCta(c) <= 0.005);
+}
+
+async function registrarPagoCta() {
+  const c = cuentaSel(); if (!c) return;
+  const saldo = saldoCta(c);
+  if (!c.items.length) return toast('Primero cargá productos en la cuenta', 'bad');
+  if (saldo <= 0.005) return toast('La cuenta no tiene saldo pendiente');
+  let fecha = hoyISO(), monto = String(saldo).replace('.', ','), medio = S.cfg.medio;
+  const lista = S.cfg.mediosPago.includes(medio) ? S.cfg.mediosPago : [medio, ...S.cfg.mediosPago];
+  const alCambiar = e => {
+    if (e.target.id === 'cpFecha') fecha = e.target.value;
+    else if (e.target.id === 'cpMonto') monto = e.target.value;
+    else if (e.target.id === 'cpMedio') medio = e.target.value;
+  };
+  const m = $('#modal'); m.addEventListener('input', alCambiar); m.addEventListener('change', alCambiar);
+  const ok = await modal({
+    titulo: 'Registrar pago a cuenta',
+    html: `<p><b>${esc(c.cliente)}</b>${c.circuito ? ' · ' + esc(c.circuito) : ''}<br>Total ${fm(totalCuenta(c))} · pagado ${fm(pagadoCta(c))} · <b>saldo ${fm(saldo)}</b></p>
+      <div class="form"><label>Fecha del pago <input id="cpFecha" type="date" value="${fecha}"></label>
+      <label>Importe que entrega <input id="cpMonto" type="text" inputmode="decimal" autocomplete="off" value="${esc(monto)}"></label>
+      <label>Método de pago <select id="cpMedio">${lista.map(v => `<option ${v === medio ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label></div>`,
+    botones: [{ t: 'Cancelar', v: false }, { t: 'Registrar pago', v: true, cls: 'primary' }]
+  });
+  m.removeEventListener('input', alCambiar); m.removeEventListener('change', alCambiar);
+  if (!ok) return;
+  const n = numGasto(monto);
+  if (!(n > 0)) return toast('Escribí el importe del pago', 'bad');
+  if (n > saldo + 0.005) return toast(`El pago no puede superar el saldo (${fm(saldo)})`, 'bad');
+  (c.pagos = c.pagos || []).push({ id: uid(), fecha: fecha || hoyISO(), monto: redondeo(n), medio });
+  c.actualizada = new Date().toISOString();
+  clearTimeout(tGuardarCta);
+  await guardar('cuentas');
+  renderLineasCta();
+  toast(saldoCta(c) > 0.005 ? `Pago registrado · saldo ${fm(saldoCta(c))}` : 'Pago registrado · cuenta saldada', 'ok');
+}
+
+async function quitarPagoCta(pid) {
+  const c = cuentaSel(), p = c && (c.pagos || []).find(x => x.id === pid); if (!p || esVendedor()) return;
+  if (!await confirmar('Quitar pago', `<p>Se quita el pago de ${fm(p.monto)} del ${fechaDeISO(p.fecha)} (${esc(p.medio)}).</p>`, 'Quitar', 'danger')) return;
+  c.pagos = c.pagos.filter(x => x !== p);
+  clearTimeout(tGuardarCta);
+  await guardar('cuentas'); renderLineasCta(); toast('Pago quitado');
+}
+
 function ticketCuenta(c) {
   return {
     titulo: 'CUENTA CORRIENTE', estadoCuenta: true, nro: 'CC', archivo: 'cuenta_' + norm(c.cliente).replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
     fecha: new Date().toISOString(), cliente: c.cliente, circuito: c.circuito || '', vendedor: S.cfg.vendedor,
-    items: porFecha(c.items).map(x => ({ c: x.c, d: x.d, q: x.q, pu: x.pu, f: x.f })), total: totalCuenta(c)
+    items: porFecha(c.items).map(x => ({ c: x.c, d: x.d, q: x.q, pu: x.pu, f: x.f })), total: totalCuenta(c),
+    pagos: (c.pagos || []).map(p => ({ ...p }))
   };
 }
 
@@ -770,9 +853,9 @@ async function cerrarCuenta() {
   const m = $('#modal'); m.addEventListener('change', alCambiar);
   const ok = await modal({
     titulo: 'Cerrar cuenta y hacer remito',
-    html: `<p><b>${esc(c.cliente)}</b>${c.circuito ? ' · ' + esc(c.circuito) : ''}<br>${c.items.length} producto${c.items.length === 1 ? '' : 's'} · <b>${fm(totalCuenta(c))}</b></p>
+    html: `<p><b>${esc(c.cliente)}</b>${c.circuito ? ' · ' + esc(c.circuito) : ''}<br>${c.items.length} producto${c.items.length === 1 ? '' : 's'} · <b>${fm(totalCuenta(c))}</b>${pagadoCta(c) ? `<br>Pagado ${fm(pagadoCta(c))} · saldo <b>${fm(saldoCta(c))}</b>` : ''}</p>
       <p class="nota">Se genera el remito ${esc(S.cfg.prefijoRemito + S.cfg.siguienteRemito)} con todo lo cargado y la cuenta deja de estar abierta.</p>
-      <div class="form">${sel('ctaVend', 'Vendedor', S.cfg.vendedores, vend)}${sel('ctaCond', 'Condición', S.cfg.condiciones, cond)}${sel('ctaMedio', 'Medio de pago', S.cfg.mediosPago, medio)}</div>`,
+      <div class="form">${sel('ctaVend', 'Vendedor', S.cfg.vendedores, vend)}${sel('ctaCond', 'Condición', S.cfg.condiciones, cond)}${pagadoCta(c) ? '' : sel('ctaMedio', 'Medio de pago', S.cfg.mediosPago, medio)}</div>`,
     botones: [{ t: 'Cancelar', v: false }, { t: 'Cerrar y hacer remito', v: true, cls: 'primary' }]
   });
   m.removeEventListener('change', alCambiar);
@@ -784,6 +867,7 @@ async function cerrarCuenta() {
     items: porFecha(c.items).map(x => ({ c: x.c, d: x.d, q: x.q, pu: x.pu, lista: x.manual ? 'manual' : x.lista, f: x.f })),
     total: totalCuenta(c), anulada: false, exportada: false
   };
+  if ((c.pagos || []).length) venta.pagos = c.pagos.map(x => ({ ...x }));
   clearTimeout(tGuardarCta);
   S.ventas.push(venta);
   S.cfg.siguienteRemito = remito + 1;
@@ -792,7 +876,7 @@ async function cerrarCuenta() {
   await guardar('ventas', 'cfg', 'cuentas');
   renderCuentas(); renderEstado(); renderBadge();
   beep(true);
-  toast(`Cuenta cerrada · remito ${venta.nro} · ${fm(venta.total)}`, 'ok');
+  toast(`Cuenta cerrada · remito ${venta.nro} · ${fm(venta.total)}${venta.pagos ? ' · saldo ' + fm(resumenPagos(venta).saldo) : ''}`, 'ok');
   verTicket(venta);
 }
 
@@ -819,7 +903,8 @@ async function editarCuenta() {
 async function borrarCuenta() {
   const c = cuentaSel(); if (!c) return;
   if (c.items.length && esVendedor()) return toast('Solo el administrador puede eliminar una cuenta con productos', 'bad');
-  const aviso = c.items.length ? `<p>Se descartan los ${c.items.length} productos cargados (${fm(totalCuenta(c))}) y vuelven al stock. No se genera ningún remito.</p>` : '';
+  const aviso = (c.items.length ? `<p>Se descartan los ${c.items.length} productos cargados (${fm(totalCuenta(c))}) y vuelven al stock. No se genera ningún remito.</p>` : '')
+    + (pagadoCta(c) ? `<p><b>Atención:</b> también se pierden los pagos registrados (${fm(pagadoCta(c))}).</p>` : '');
   if (!await confirmar('Eliminar cuenta', `<p>¿Eliminar la cuenta de <b>${esc(c.cliente)}</b>${c.circuito ? ' (' + esc(c.circuito) + ')' : ''}?</p>${aviso}`, 'Eliminar', 'danger')) return;
   clearTimeout(tGuardarCta);
   S.cuentas = S.cuentas.filter(x => x !== c); S.ctaSel = null;
@@ -1522,6 +1607,14 @@ async function crearZip(items) {
   return new Blob([...partes, ...central, end.buffer], { type: 'application/zip' });
 }
 
+// MEDIO PAGO del LibroVentas: con pagos parciales se detalla cada uno (fecha, importe y medio) y, si queda, el saldo.
+function medioExport(v) {
+  const rp = resumenPagos(v); if (!rp) return v.medio;
+  const l = rp.pagos.map(p => `${diaMesISO(p.fecha)} $ ${dec(p.monto)} ${p.medio}`);
+  if (rp.saldo > 0.005) l.push('saldo $ ' + dec(rp.saldo));
+  return l.join(' | ');
+}
+
 async function exportar(soloPendientes) {
   const vs = S.ventas.filter(v => !v.anulada && (!soloPendientes || !v.exportada));
   if (!vs.length) return toast('No hay ventas para exportar', 'bad');
@@ -1529,7 +1622,7 @@ async function exportar(soloPendientes) {
   for (const v of vs) {
     const f = fechaCorta(v.fecha);
     for (const it of v.items) sal.push([v.nro, f, dec(it.q), it.c, v.cliente, v.vendedor, dec(it.pu), it.lista === 'manual' ? 'Manual' : nombreLista(it.lista), v.circuito || '']);
-    lib.push([v.remito, f, v.cliente, dec(v.total), v.vendedor, v.condicion, v.medio, v.circuito || '']);
+    lib.push([v.remito, f, v.cliente, dec(v.total), v.vendedor, v.condicion, medioExport(v), v.circuito || '']);
   }
   const s = sello();
   const archivos = [
@@ -2104,6 +2197,8 @@ function bind() {
     else if (a === 'cta-cerrar') cerrarCuenta();
     else if (a === 'cta-editar') editarCuenta();
     else if (a === 'cta-borrar') borrarCuenta();
+    else if (a === 'cta-pagar') registrarPagoCta();
+    else if (a === 'cta-pago-quitar') quitarPagoCta(b.dataset.p);
     else if (a === 'gasto-editar') editarGasto(b.dataset.id);
     else if (a === 'gasto-pago') registrarPago(b.dataset.id);
     else if (a === 'gasto-quitar') quitarPago(b.dataset.id, b.dataset.p);
@@ -2139,6 +2234,7 @@ function bind() {
       else { x.pu = isNaN(n) || n < 0 ? 0 : n; x.manual = true; t.classList.toggle('falta', !(x.pu > 0)); }
       const sub = $('#csub-' + t.dataset.i); if (sub) sub.textContent = fm(x.q * x.pu);
       $('#ctaTotal').textContent = fm(totalCuenta(c));
+      actualizarSaldoCta(c);
       cambioCuenta();
       return;
     }

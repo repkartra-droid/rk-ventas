@@ -284,3 +284,9 @@ body.bloqueado { padding-bottom: 0; }
 .fal-cant { font-size: 1.1rem; white-space: nowrap; }
 .chip.neu { background: var(--line); color: var(--txt); }
 .pd-prev { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: .85rem; white-space: pre-wrap; max-height: 30vh; overflow: auto; margin: 0; }
+/* pagos parciales en cuenta corriente */
+.cta-pagos .lin { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; font-size: .92rem; border-bottom: 1px dashed var(--line); }
+.cta-pagos .total.saldo { margin-top: 8px; }
+.cta-pagos .total.saldo.debe b { color: #c0392b; }
+.cta-pagos .total.saldo.ok b { color: #1e8449; }
+.cta-pagos .cp-der { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
